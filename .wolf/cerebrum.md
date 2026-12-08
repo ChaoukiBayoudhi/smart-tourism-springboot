@@ -30,3 +30,6 @@
 - 2026-12-08: Approach B — Spring OAuth2 Resource Server validating Keycloak JWTs (no local token minting).
 - 2026-12-08: Tutorial bibliography switched permanently (for this host) to bibtex backend.
 - 2026-12-08: Ownership / BOLA enforced via SpEL `@ownershipGuard...` in addition to RBAC.
+
+## Decision Log (infra automation)
+- 2026-12-08: Flyway owns schema; compose Postgres:5433 Keycloak:8180; realm import + bootstrap.sh.

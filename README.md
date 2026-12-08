@@ -74,30 +74,47 @@ Expected: `ApiSecurityIntegrationTests` + `SecurityConfigurationTests` green (JW
 | **IAM / IdP** | Keycloak 26 |
 | **Build** | Apache Maven 3.10+, Lombok |
 
-## Quick Start
+## Quick Start (automated infra)
 
-1. Start PostgreSQL 17, Keycloak 26, and Ollama via `docker compose up -d` (or create `smart_tourism_db` / `smart_tourism_user` locally).
-2. Copy `.env.example` → `.env` (`chmod 600 .env`). Never commit `.env`.
-3. Configure Keycloak realm/client so issuer and audience match `application.properties` / env.
-4. Run:
+Database creation, Keycloak realm/clients/roles/users, and Flyway schema migrations are included in the project.
 
 ```bash
-mvn test
-mvn spring-boot:run
+cp .env.example .env && chmod 600 .env   # once; never commit .env
+make bootstrap                           # Postgres + Keycloak (+ realm import)
+make app                                 # Flyway V1/V2 then Spring Boot on :8081
+# optional: make bootstrap-ai            # also starts Ollama
+# optional: make reset-infra             # wipe volumes and re-import (lab reset)
 ```
 
-5. Smoke checks:
+What bootstrap automates:
+
+| Piece | Mechanism |
+|---|---|
+| Create `smart_tourism_db` + `keycloak_db` + `vector` | `init-databases.sql` on first Postgres volume |
+| App tables + lab `roles` seed | Flyway `V1__baseline_schema.sql` + `V2__seed_lab_roles.sql` |
+| Realm `smart-tourism`, clients, roles, demo users | `keycloak/import/smart-tourism-realm.json` via `--import-realm` |
+
+Lab users (password grant, client `smart-tourism-spa`):
+
+| Username | Password | Realm role |
+|---|---|---|
+| `admin` | `Admin123!` | `ADMIN` |
+| `tourist` | `Tourist123!` | `TOURIST` |
+| `hotel-manager` | `Manager123!` | `HOTEL_MANAGER` |
+| `tourism-operator` | `Operator123!` | `TOURISM_OPERATOR` |
+| `tourism-agent` | `Agent123!` | `TOURISM_AGENT` |
 
 ```bash
+TOKEN=$(make token LAB_USER=tourist LAB_PASS=Tourist123!)
+curl -i -H "Authorization: Bearer $TOKEN" http://localhost:8081/api/v1/destinations
 curl -i http://localhost:8081/actuator/health          # 200 UP
 curl -i http://localhost:8081/api/v1/destinations      # 401 without Bearer
+./mvnw test
 ```
 
-Obtain a token from Keycloak (password or client credentials flow as configured in the lab), then:
+**Note:** Keycloak imports the realm only when it does not already exist. Use `make reset-infra` for a clean lab volume. Schema changes after V1 must be new Flyway files (`V3__...sql`); Hibernate `ddl-auto` is `validate` in both profiles.
 
-```bash
-curl -i -H "Authorization: Bearer $TOKEN" http://localhost:8081/api/v1/destinations
-```
+**Ports (conflict-safe defaults):** Compose publishes Postgres on **5433** and Keycloak on **8180** so they do not fight a local Homebrew Postgres (5432) or nginx (8080). Override with `DB_PORT` / `KEYCLOAK_HOST_PORT` in `.env`.
 
 ## Teaching materials (`docs/`)
 

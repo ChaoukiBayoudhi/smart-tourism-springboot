@@ -1,0 +1,248 @@
+{
+  "realm": "smart-tourism",
+  "enabled": true,
+  "displayName": "Smart Tourism",
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": true,
+  "editUsernameAllowed": false,
+  "bruteForceProtected": true,
+  "roles": {
+    "realm": [
+      {
+        "name": "ADMIN",
+        "description": "Full platform administration"
+      },
+      {
+        "name": "HOTEL_MANAGER",
+        "description": "Owns and manages accommodations"
+      },
+      {
+        "name": "TOURISM_OPERATOR",
+        "description": "Manages destinations and tourism operations"
+      },
+      {
+        "name": "TOURIST",
+        "description": "End-user traveler"
+      },
+      {
+        "name": "TOURISM_AGENT",
+        "description": "AI / service-account agent (isolated from hierarchy)"
+      }
+    ],
+    "client": {
+      "smart-tourism-api": [
+        {
+          "name": "api-access",
+          "description": "Optional client role for the API resource"
+        }
+      ]
+    }
+  },
+  "clients": [
+    {
+      "clientId": "smart-tourism-api",
+      "name": "Smart Tourism API",
+      "description": "OAuth2 Resource Server audience / confidential client",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "smart-tourism-api-lab-secret",
+      "serviceAccountsEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "frontchannelLogout": true,
+      "fullScopeAllowed": true,
+      "redirectUris": [
+        "http://localhost:8081/*",
+        "http://localhost:3000/*"
+      ],
+      "webOrigins": [
+        "http://localhost:8081",
+        "http://localhost:3000",
+        "+"
+      ],
+      "attributes": {
+        "access.token.lifespan": "900",
+        "oauth2.device.authorization.grant.enabled": "false",
+        "post.logout.redirect.uris": "+"
+      },
+      "defaultClientScopes": [
+        "web-origins",
+        "acr",
+        "profile",
+        "roles",
+        "email"
+      ],
+      "optionalClientScopes": [
+        "address",
+        "phone",
+        "offline_access",
+        "microprofile-jwt"
+      ],
+      "protocolMappers": [
+        {
+          "name": "audience-smart-tourism-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "smart-tourism-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "smart-tourism-spa",
+      "name": "Smart Tourism SPA",
+      "description": "Public browser client for labs (password / auth-code + PKCE)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "secret": "",
+      "serviceAccountsEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "fullScopeAllowed": true,
+      "redirectUris": [
+        "http://localhost:3000/*",
+        "http://localhost:8081/*"
+      ],
+      "webOrigins": [
+        "http://localhost:3000",
+        "http://localhost:8081",
+        "+"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "+"
+      },
+      "defaultClientScopes": [
+        "web-origins",
+        "acr",
+        "profile",
+        "roles",
+        "email"
+      ],
+      "optionalClientScopes": [
+        "address",
+        "phone",
+        "offline_access",
+        "microprofile-jwt"
+      ],
+      "protocolMappers": [
+        {
+          "name": "audience-smart-tourism-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "smart-tourism-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "admin",
+      "enabled": true,
+      "email": "admin@smarttourism.lab",
+      "emailVerified": true,
+      "firstName": "Lab",
+      "lastName": "Admin",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Admin123!",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "ADMIN"
+      ]
+    },
+    {
+      "username": "tourist",
+      "enabled": true,
+      "email": "tourist@smarttourism.lab",
+      "emailVerified": true,
+      "firstName": "Lab",
+      "lastName": "Tourist",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Tourist123!",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "TOURIST"
+      ]
+    },
+    {
+      "username": "hotel-manager",
+      "enabled": true,
+      "email": "manager@smarttourism.lab",
+      "emailVerified": true,
+      "firstName": "Lab",
+      "lastName": "Manager",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Manager123!",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "HOTEL_MANAGER"
+      ]
+    },
+    {
+      "username": "tourism-operator",
+      "enabled": true,
+      "email": "operator@smarttourism.lab",
+      "emailVerified": true,
+      "firstName": "Lab",
+      "lastName": "Operator",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Operator123!",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "TOURISM_OPERATOR"
+      ]
+    },
+    {
+      "username": "tourism-agent",
+      "enabled": true,
+      "email": "agent@smarttourism.lab",
+      "emailVerified": true,
+      "firstName": "Lab",
+      "lastName": "Agent",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Agent123!",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "TOURISM_AGENT"
+      ]
+    }
+  ]
+}
