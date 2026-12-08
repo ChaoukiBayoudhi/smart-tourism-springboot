@@ -1,0 +1,367 @@
+% ============================================================
+%  Chapter 2 -- Spring Security Architecture
+%  Smart Tourism Platform ~ tn.sesame.smartTourism
+% ============================================================
+\chapter{Spring Security Architecture}
+\label{ch:spring-security-architecture}
+
+\obj{By the end of this chapter you will be able to:
+\begin{itemize}
+  \item Describe the Spring Security filter chain and its relationship to the
+        Java Servlet API.
+  \item Explain the roles of \texttt{SecurityContext}, \texttt{Authentication},
+        and \texttt{GrantedAuthority}.
+  \item Distinguish authentication from authorisation in Spring Security terms.
+  \item Trace an incoming HTTP request from the network adapter to the
+        controller through the security layer.
+  \item Identify where \texttt{KeycloakJwtAuthenticationConverter} fits in the
+        JWT validation lifecycle.
+\end{itemize}}
+
+% ------------------------------------------------------------
+\section{The Big Picture}
+\label{sec:big-picture}
+
+Spring Security integrates with the Servlet container as a chain of
+\texttt{javax.servlet.Filter} implementations, all delegated through a single
+\texttt{DelegatingFilterProxy} registered in the servlet context.
+Figure~\ref{fig:filter-chain-overview} shows how a request traverses this stack
+before reaching a Spring MVC controller.
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[
+      node distance=0.6cm,
+      layer/.style={rectangle, draw, fill=gray!12, minimum width=8cm,
+                    minimum height=0.65cm, font=\small},
+      highlight/.style={rectangle, draw, fill=blue!18, minimum width=8cm,
+                        minimum height=0.65cm, font=\small\bfseries},
+      arr/.style={->, thick, >=stealth}
+    ]
+    \node[layer]     (net)  {Network (TCP/IP)};
+    \node[layer,  below=of net]  (sc)  {Servlet Container (Tomcat)};
+    \node[layer,  below=of sc]   (dfp) {DelegatingFilterProxy};
+    \node[layer,  below=of dfp]  (fc)  {FilterChainProxy};
+    \node[highlight, below=of fc]  (cors)  {CorsFilter};
+    \node[highlight, below=of cors] (crf)   {CsrfFilter (disabled -- stateless API)};
+    \node[highlight, below=of crf]  (btaf)  {BearerTokenAuthenticationFilter};
+    \node[highlight, below=of btaf] (aeif)  {AuthorizationFilter};
+    \node[layer, below=of aeif]  (ds)  {DispatcherServlet};
+    \node[layer, below=of ds]    (ctrl){@RestController};
+
+    \draw[arr] (net) -- (sc);
+    \draw[arr] (sc)  -- (dfp);
+    \draw[arr] (dfp) -- (fc);
+    \draw[arr] (fc)  -- (cors);
+    \draw[arr] (cors)  -- (crf);
+    \draw[arr] (crf)   -- (btaf);
+    \draw[arr] (btaf)  -- (aeif);
+    \draw[arr] (aeif)  -- (ds);
+    \draw[arr] (ds)    -- (ctrl);
+  \end{tikzpicture}
+  \caption{Simplified Spring Security filter chain for the Smart Tourism API.
+           Highlighted layers are managed by Spring Security.}
+  \label{fig:filter-chain-overview}
+\end{figure}
+
+\conceptBox{%
+  The \textbf{FilterChainProxy} is the single entry point that Spring Security
+  registers with the servlet container.  It selects the appropriate
+  \texttt{SecurityFilterChain} bean based on the request path, then delegates
+  through that chain in order.  Your \texttt{SecurityConfig} produces exactly
+  one such \texttt{SecurityFilterChain} bean for the Smart Tourism API.}
+
+% ------------------------------------------------------------
+\section{Core Abstractions}
+\label{sec:core-abstractions}
+
+\subsection{SecurityContext and SecurityContextHolder}
+
+The \texttt{SecurityContextHolder} is a thread-local store (by default) that
+holds the current request's \texttt{SecurityContext}.  The
+\texttt{SecurityContext} in turn holds a single \texttt{Authentication} object.
+
+\begin{lstlisting}[style=javastyle, caption={Accessing the current authentication from anywhere in the application}]
+// Anywhere in a @Service or @RestController
+Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+
+if (auth instanceof JwtAuthenticationToken /* jwtAuth */) {
+    Jwt jwt = (Jwt) jwtAuth.getPrincipal();
+    String sub  = jwt.getSubject();                   // Keycloak user UUID
+    String name = jwt.getClaimAsString("preferred_username");
+    System.out.println("Caller: " + name + " (" + sub + ")");
+}
+\end{lstlisting}
+
+\warnBox{%
+  Never store the \texttt{Authentication} object in an instance variable of a
+  singleton bean.  It is request-scoped data stored in a \texttt{ThreadLocal};
+  keeping a reference across requests will expose one user's identity to
+  another.}
+
+\subsection{Authentication}
+
+\texttt{Authentication} is the central security domain object.  For a JWT
+resource server it is always a \texttt{JwtAuthenticationToken} after the filter
+chain has verified the bearer token.  Its key properties are:
+
+\begin{itemize}
+  \item \texttt{getPrincipal()} --- the \texttt{Jwt} object (the parsed token).
+  \item \texttt{getAuthorities()} --- the \texttt{Collection<GrantedAuthority>}
+        produced by \texttt{KeycloakJwtAuthenticationConverter}.
+  \item \texttt{getName()} --- resolved to \texttt{preferred\_username} by our
+        converter, or falls back to the JWT subject (\texttt{sub}).
+  \item \texttt{isAuthenticated()} --- \texttt{true} after successful JWT
+        verification.
+\end{itemize}
+
+\subsection{GrantedAuthority}
+
+A \texttt{GrantedAuthority} is an opaque string representing a permission or
+role.  Spring Security's \texttt{hasRole("ADMIN")} check expects the string
+\texttt{ROLE\_ADMIN}.  The \texttt{SimpleGrantedAuthority} class wraps a plain
+string.
+
+\conceptBox{%
+  The \textbf{ROLE\_ prefix convention} is a Spring Security--specific detail.
+  When you call \texttt{hasRole("ADMIN")} in an HTTP security rule or
+  \texttt{@PreAuthorize}, Spring automatically prepends \texttt{ROLE\_} and
+  looks for \texttt{ROLE\_ADMIN} in the authority list.  When you call
+  \texttt{hasAuthority("ROLE\_ADMIN")} you must include the prefix yourself.
+  The project uses \texttt{hasRole()} everywhere to stay consistent.}
+
+% ------------------------------------------------------------
+\section{Authentication vs.\ Authorisation}
+\label{sec:authn-authz}
+
+These two concepts are frequently confused.  Table~\ref{tab:authn-authz} clarifies
+the distinction as it applies to the Smart Tourism API.
+
+\begin{table}[H]
+  \centering
+  \caption{Authentication versus authorisation}
+  \label{tab:authn-authz}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabular}{lll}
+    \hline
+    \textbf{Question}  & \textbf{Authentication}       & \textbf{Authorisation} \\
+    \hline
+    What is asked?     & Who are you?                  & What can you do? \\
+    When?              & Per request (JWT verify)      & After authentication \\
+    Spring class       & \texttt{BearerTokenAuth...Filter} & \texttt{AuthorizationFilter} \\
+    Configuration      & \texttt{oauth2ResourceServer} & \texttt{authorizeHttpRequests} \\
+    Failure code       & HTTP 401 Unauthorized         & HTTP 403 Forbidden \\
+    Project example    & Verify RS256 JWT signature    & Check \texttt{ROLE\_HOTEL\_MANAGER} \\
+    \hline
+  \end{tabular}
+\end{table}
+
+% ------------------------------------------------------------
+\section{The JWT Validation Lifecycle}
+\label{sec:jwt-lifecycle}
+
+Figure~\ref{fig:jwt-lifecycle} traces the lifecycle of a bearer token from
+arrival to the populated \texttt{SecurityContext}.
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[
+      node distance=0.5cm and 3.2cm,
+      jwstep/.style={rectangle, draw, rounded corners, fill=green!10,
+                   minimum width=5.5cm, minimum height=0.7cm, font=\small},
+      decision/.style={diamond, draw, fill=orange!15,
+                       minimum width=1.4cm, minimum height=0.7cm, font=\scriptsize},
+      arr/.style={->, thick, >=stealth}
+    ]
+    \node[jwstep]  (s1) {1.\ Extract \texttt{Authorization: Bearer <token>}};
+    \node[jwstep, below=of s1] (s2) {2.\ Fetch JWKS from Keycloak (cached)};
+    \node[jwstep, below=of s2] (s3) {3.\ Verify RS256 signature};
+    \node[jwstep, below=of s3] (s4) {4.\ Validate \texttt{exp}, \texttt{nbf}};
+    \node[jwstep, below=of s4] (s5) {5.\ Validate \texttt{iss} (DelegatingOAuth2TokenValidator)};
+    \node[jwstep, below=of s5] (s6) {6.\ Validate \texttt{aud} (JwtClaimValidator)};
+    \node[jwstep, below=of s6] (s7) {7.\ Run \texttt{KeycloakJwtAuthenticationConverter}};
+    \node[jwstep, below=of s7] (s8) {8.\ Store \texttt{JwtAuthenticationToken} in SecurityContext};
+
+    \draw[arr] (s1) -- (s2);
+    \draw[arr] (s2) -- (s3);
+    \draw[arr] (s3) -- (s4);
+    \draw[arr] (s4) -- (s5);
+    \draw[arr] (s5) -- (s6);
+    \draw[arr] (s6) -- (s7);
+    \draw[arr] (s7) -- (s8);
+  \end{tikzpicture}
+  \caption{JWT validation lifecycle in the Smart Tourism resource server.
+           Any step failure returns HTTP~401.}
+  \label{fig:jwt-lifecycle}
+\end{figure}
+
+\subsection{Step 7 in Detail: KeycloakJwtAuthenticationConverter}
+
+The converter \texttt{KeycloakJwtAuthenticationConverter} is the bridge between
+Keycloak's proprietary JWT claim structure and Spring Security's
+\texttt{GrantedAuthority} model.  Its logic is:
+
+\begin{enumerate}
+  \item Delegate to \texttt{JwtGrantedAuthoritiesConverter} for standard
+        OAuth2 scope claims (\texttt{SCOPE\_read}, etc.).
+  \item Extract \texttt{realm\_access.roles} from the JWT and prefix each with
+        \texttt{ROLE\_} (e.g.\ \texttt{ROLE\_ADMIN}).
+  \item Extract \texttt{resource\_access.smart-tourism-api.roles} and prefix
+        each with \texttt{ROLE\_CLIENT\_} for client-scoped roles.
+  \item Set the principal name to \texttt{preferred\_username} when present,
+        otherwise fall back to \texttt{sub}.
+\end{enumerate}
+
+\begin{lstlisting}[style=javastyle, caption={KeycloakJwtAuthenticationConverter -- the authority-extraction core}]
+package tn.sesame.smartTourism.security;
+
+import org.springframework.core.convert.converter.Converter;
+import org.springframework.security.authentication.AbstractAuthenticationToken;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
+import org.springframework.stereotype.Component;
+
+import java.util.*;
+import java.util.stream.*;
+
+@Component
+public class KeycloakJwtAuthenticationConverter
+        implements Converter<Jwt, AbstractAuthenticationToken> {
+
+    private final JwtGrantedAuthoritiesConverter scopeConverter =
+            new JwtGrantedAuthoritiesConverter();
+
+    @Override
+    public AbstractAuthenticationToken convert(Jwt jwt) {
+        // 1. Standard OAuth2 scopes
+        Collection<GrantedAuthority> scopeAuthorities =
+                Optional.ofNullable(scopeConverter.convert(jwt)).orElseGet(Set::of);
+
+        // 2 & 3. Keycloak-specific roles
+        Collection<GrantedAuthority> authorities = Stream.concat(
+                scopeAuthorities.stream(),
+                extractKeycloakRoles(jwt).stream()
+        ).collect(Collectors.toSet());
+
+        // 4. Principal name: preferred_username > sub
+        String principalName = Optional.ofNullable(
+                jwt.getClaimAsString("preferred_username"))
+                .orElse(jwt.getSubject());
+
+        return new JwtAuthenticationToken(jwt, authorities, principalName);
+    }
+
+    private Set<GrantedAuthority> extractKeycloakRoles(Jwt jwt) {
+        Set<GrantedAuthority> authorities = new HashSet<>();
+
+        // Realm-level roles
+        Map<String, Object> realmAccess = jwt.getClaim("realm_access");
+        if (realmAccess != null
+                && realmAccess.get("roles") instanceof Collection<?> roles) {
+            roles.forEach(r ->
+                authorities.add(new SimpleGrantedAuthority("ROLE_" + r)));
+        }
+
+        // Client-level roles (smart-tourism-api audience)
+        Map<String, Object> resourceAccess = jwt.getClaim("resource_access");
+        if (resourceAccess != null
+                && resourceAccess.get("smart-tourism-api") instanceof Map<?,?> clientMap) {
+            Object clientRoles = clientMap.get("roles");
+            if (clientRoles instanceof Collection<?> roles) {
+                roles.forEach(r ->
+                    authorities.add(new SimpleGrantedAuthority("ROLE_CLIENT_" + r)));
+            }
+        }
+        return authorities;
+    }
+}
+\end{lstlisting}
+
+\begin{exampleBoxEnv}{Worked Example}
+  \textbf{What a decoded JWT looks like after Keycloak issues it:}
+\begin{lstlisting}[style=javastyle, basicstyle=\ttfamily\scriptsize]
+{
+  "sub": "d4f8c3a1-...",
+  "preferred_username": "alice",
+  "realm_access": {
+    "roles": ["TOURIST", "offline_access", "uma_authorization"]
+  },
+  "resource_access": {
+    "smart-tourism-api": {
+      "roles": ["booking:write"]
+    }
+  },
+  "iss": "http://localhost:8080/realms/smart-tourism",
+  "aud": ["smart-tourism-api"],
+  "exp": 1700000000
+}
+\end{lstlisting}
+After conversion, Spring Security sees: \texttt{ROLE\_TOURIST},
+\texttt{ROLE\_CLIENT\_booking:write}, \texttt{SCOPE\_openid}, \ldots
+\end{exampleBoxEnv}
+
+% ------------------------------------------------------------
+\section{The SecurityFilterChain Bean}
+\label{sec:filterchain-bean}
+
+A \texttt{@Bean} of type \texttt{SecurityFilterChain} is the primary unit of
+security configuration in Spring Security~6+.  You can define multiple chains
+with different request matchers (e.g.\ one for the API, one for Actuator
+endpoints).  Each chain independently configures authentication, authorisation,
+CSRF, session management, and custom filters.
+
+\conceptBox{%
+  The \textbf{lambda DSL} introduced in Spring Security~5.2 and stabilised in
+  Security~6.x eliminates the deprecated \texttt{and()} chaining style.  Every
+  \texttt{http.xxx(config -> config.yyy(...))} call returns the
+  \texttt{HttpSecurity} object, so they compose naturally.  The Smart Tourism
+  \texttt{SecurityConfig} uses this DSL exclusively.}
+
+% ------------------------------------------------------------
+\section{Method Security Layer}
+\label{sec:method-security}
+
+Annotation-based security (\texttt{@EnableMethodSecurity}) adds a second
+authorisation tier \emph{above} the HTTP layer.  When a request passes the
+\texttt{AuthorizationFilter}, Spring Security can still reject it at the
+\emph{method level} if the caller lacks the required authority.
+
+\begin{lstlisting}[style=javastyle, caption={Method security annotations (preview--detailed in Chapter 5)}]
+// Allow only HOTEL_MANAGER or ADMIN (via hierarchy) to update hotel offers
+@PreAuthorize("hasRole('HOTEL_MANAGER')")
+public RoomOfferResponse updateRoomOffer(UUID offerId, RoomOfferRequest request) { ... }
+
+// Allow modification only if the caller owns the resource
+@PreAuthorize("@ownershipGuard.canModifyAccommodation(#id, authentication)")
+public void deleteAccommodation(UUID id) { ... }
+\end{lstlisting}
+
+\tipBox{%
+  Method security works through Spring AOP proxies.  It fires \emph{before} the
+  method body executes (\texttt{@PreAuthorize}) or \emph{after} the return value
+  is known (\texttt{@PostAuthorize}).  Calling a secured method from within the
+  \emph{same} bean bypasses the proxy---a subtle but common gotcha.}
+
+% ------------------------------------------------------------
+\section{Summary}
+\label{sec:ch02-summary}
+
+\begin{itemize}
+  \item Spring Security integrates with the servlet container via
+        \texttt{DelegatingFilterProxy} $\to$ \texttt{FilterChainProxy} $\to$
+        ordered filters.
+  \item The core security state lives in \texttt{SecurityContextHolder}: one
+        \texttt{Authentication} per request thread.
+  \item For the Smart Tourism API the \texttt{Authentication} is always a
+        \texttt{JwtAuthenticationToken} after \texttt{BearerTokenAuthenticationFilter}.
+  \item \texttt{KeycloakJwtAuthenticationConverter} maps Keycloak's JWT claims
+        to Spring \texttt{GrantedAuthority} objects.
+  \item Method-level security (\texttt{@PreAuthorize}) adds fine-grained
+        protection above the URL-pattern rules.
+\end{itemize}
+
+The next chapter examines how the \texttt{SecurityConfig} class wires all these
+pieces together.

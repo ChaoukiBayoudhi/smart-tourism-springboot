@@ -1,0 +1,189 @@
+%% ============================================================
+%% Chapter 7: Ownership Guard & BOLA Prevention
+%% ============================================================
+\section{Ownership Guard \& BOLA Prevention}
+
+\begin{frame}{BOLA -- The \#1 API Vulnerability}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      \textbf{BOLA = Broken Object Level Authorization}\\
+      (OWASP API1:2023)\\[6pt]
+      \textbf{Attack scenario:}
+      \begin{itemize}
+        \item Hotel Manager Alice manages \texttt{hotel-A}
+        \item She sends \texttt{PUT /api/v1/hotels/hotel-B}
+              with her valid JWT
+        \item Without ownership check, she updates
+              \textbf{Bob's hotel}
+      \end{itemize}
+      \vspace{4pt}
+      \textbf{Defense:}\\
+      Verify that the JWT \texttt{sub} matches the
+      \texttt{managerSub} stored on the entity.
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{SecurityWarning}{BOLA in Tourism API}
+        Without \texttt{OwnershipGuardService},
+        any \texttt{HOTEL\_MANAGER} could modify
+        \textit{any} hotel in the system.\\[4pt]
+        Role-based checks alone are \textbf{not enough}.
+      \end{SecurityWarning}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{OwnershipGuardService -- Class Overview}
+\begin{lstlisting}[style=JavaStyle,title={OwnershipGuardService.java}]
+@Service("ownershipGuard")
+@RequiredArgsConstructor
+public class OwnershipGuardService {
+
+    private final AccommodationRepository accommodationRepository;
+    private final TripRepository tripRepository;
+    private final BookingRepository bookingRepository;
+    private final ReviewRepository reviewRepository;
+
+    // Methods:
+    // canModifyAccommodation(UUID, Authentication)
+    // ownsTrip(UUID, Authentication)
+    // ownsBooking(UUID, Authentication)
+    // ownsReview(UUID, Authentication)
+}
+\end{lstlisting}
+  The bean name \texttt{"ownershipGuard"} is used in SpEL:
+  \texttt{@ownershipGuard.canModifyAccommodation(...)}
+\end{frame}
+
+\begin{frame}[fragile]{JWT Subject Extraction}
+\begin{lstlisting}[style=JavaStyle,title={OwnershipGuardService.java -- helper}]
+private Jwt extractJwt(Authentication authentication) {
+    if (authentication != null
+            && authentication.getPrincipal() instanceof Jwt jwt) {
+        return jwt;
+    }
+    return null;
+}
+\end{lstlisting}
+  \vspace{4pt}
+  \begin{KeyConcept}{Fail-Safe Defaults}
+    If \texttt{authentication} is null or its principal is not
+    a \texttt{Jwt}, the method returns \texttt{false} --
+    access is \textbf{denied by default}.
+    This is the ``fail-safe'' security principle.
+  \end{KeyConcept}
+\end{frame}
+
+\begin{frame}[fragile]{canModifyAccommodation}
+\begin{lstlisting}[style=JavaStyle,title={OwnershipGuardService.java}]
+public boolean canModifyAccommodation(
+        UUID accommodationId, Authentication authentication) {
+    Jwt jwt = extractJwt(authentication);
+    if (jwt == null || accommodationId == null) return false;
+
+    String callerSub = jwt.getSubject();
+    String managedHotelId =
+        jwt.getClaimAsString("managed_hotel_id");
+
+    return accommodationRepository.findById(accommodationId)
+        .map(acc ->
+            (callerSub != null
+             && callerSub.equals(acc.getManagerSub()))
+            || accommodationId.toString().equals(managedHotelId))
+        .orElse(false);
+}
+\end{lstlisting}
+  Two ownership signals: \texttt{jwt.sub == acc.managerSub}
+  OR the JWT custom claim \texttt{managed\_hotel\_id} matches.
+\end{frame}
+
+\begin{frame}[fragile]{ownsBooking}
+\begin{lstlisting}[style=JavaStyle,title={OwnershipGuardService.java}]
+public boolean ownsBooking(
+        UUID bookingId, Authentication authentication) {
+    Jwt jwt = extractJwt(authentication);
+    if (jwt == null || bookingId == null
+            || jwt.getSubject() == null) {
+        return false;
+    }
+    return bookingRepository.findById(bookingId)
+        .map(booking ->
+            booking.getTourist() != null
+            && ownsTourist(
+                booking.getTourist().getKeycloakSub(),
+                booking.getTourist().getId(),
+                jwt.getSubject()))
+        .orElse(false);
+}
+\end{lstlisting}
+  Checks \texttt{tourist.keycloakSub} matches JWT \texttt{sub}.
+\end{frame}
+
+\begin{frame}[fragile]{ownsTourist Helper}
+\begin{lstlisting}[style=JavaStyle,title={OwnershipGuardService.java}]
+private boolean ownsTourist(
+        String keycloakSub, UUID touristId, String jwtSub) {
+    if (jwtSub == null) return false;
+    // Primary: keycloakSub match
+    if (keycloakSub != null && jwtSub.equals(keycloakSub)) {
+        return true;
+    }
+    // Fallback: touristId (UUID) match
+    return touristId != null
+           && jwtSub.equals(touristId.toString());
+}
+\end{lstlisting}
+  \begin{PracticalExample}{User.keycloakSub}
+    \texttt{User.keycloakSub} stores the Keycloak UUID
+    (\texttt{jwt.sub}) at first login. This is the
+    primary ownership key for all user-owned resources.
+  \end{PracticalExample}
+\end{frame}
+
+\begin{frame}[fragile]{SpEL Integration in Controller}
+\begin{lstlisting}[style=JavaStyle,title={AccommodationController.java}]
+@PutMapping("/{hotelId}")
+@PreAuthorize(
+    "hasRole('ADMIN') or "
+    + "(hasRole('HOTEL_MANAGER') and "
+    + "@ownershipGuard.canModifyAccommodation("
+    + "#hotelId, authentication))")
+public ResponseEntity<AccommodationResponse> update(
+        @PathVariable UUID hotelId,
+        @Valid @RequestBody AccommodationRequest request) {
+    return ResponseEntity.ok(
+        accommodationService.update(hotelId, request));
+}
+\end{lstlisting}
+  \small
+  SpEL evaluates: if the caller is \texttt{ADMIN}, allow directly;
+  else require \texttt{HOTEL\_MANAGER} role \textbf{and} ownership
+  of that specific hotel.
+\end{frame}
+
+\begin{frame}{Ownership Guard Summary}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      \textbf{What \texttt{OwnershipGuardService} prevents:}
+      \begin{itemize}
+        \item Hotel manager modifying another's hotel
+        \item Tourist cancelling another tourist's booking
+        \item Reviewing resources not owned by caller
+      \end{itemize}
+      \vspace{6pt}
+      \textbf{How it works:}
+      \begin{enumerate}
+        \item Extract \texttt{jwt.sub} from \texttt{Authentication}
+        \item Look up the resource in the DB
+        \item Compare \texttt{sub} to stored owner field
+        \item Return \texttt{false} if anything is null
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{Remember}{Fail-Safe Defaults}
+        Always return \texttt{false} when any input is
+        \texttt{null}. This ensures that missing data
+        \textbf{denies access}, not grants it.
+      \end{Remember}
+    \end{column}
+  \end{columns}
+\end{frame}

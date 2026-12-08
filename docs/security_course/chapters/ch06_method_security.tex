@@ -1,0 +1,183 @@
+%% ============================================================
+%% Chapter 6: Method-Level Security
+%% ============================================================
+\section{Method-Level Security}
+
+\begin{frame}{URL Security vs Method Security}
+  \begin{columns}
+    \begin{column}{0.48\textwidth}
+      \textbf{URL-based (SecurityConfig):}
+      \begin{itemize}
+        \item Coarse-grained -- by HTTP method + path pattern
+        \item Applies before the request reaches any code
+        \item Example: \texttt{POST /api/v1/bookings} requires
+              \texttt{TOURIST}
+      \end{itemize}
+      \vspace{6pt}
+      \textbf{Method-based (\texttt{@PreAuthorize}):}
+      \begin{itemize}
+        \item Fine-grained -- per controller method
+        \item Can access \texttt{authentication}, method arguments
+        \item Example: check JWT subject matches resource owner
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{KeyConcept}{Two Layers}
+        URL rules: ``Is this role allowed to access this route?''\\[4pt]
+        Method rules: ``Does this authenticated user own
+        this specific resource?''
+      \end{KeyConcept}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{@PreAuthorize Basics}
+\begin{lstlisting}[style=JavaStyle]
+// hasRole checks for ROLE_ prefix automatically
+@PreAuthorize("hasRole('ADMIN')")
+public void adminOnlyMethod() { ... }
+
+// hasAnyRole -- at least one must match
+@PreAuthorize("hasAnyRole('ADMIN', 'HOTEL_MANAGER')")
+public void managerOrAdmin() { ... }
+
+// Method argument access via SpEL #variable
+@PreAuthorize("hasRole('ADMIN') or "
+    + "#userId == authentication.name")
+public UserDto getUser(String userId) { ... }
+
+// Bean method via @beanName.method(...)
+@PreAuthorize("@ownershipGuard"
+    + ".canModifyAccommodation(#hotelId, authentication)")
+public void updateHotel(UUID hotelId, ...) { ... }
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{DestinationController -- Read vs Write}
+\begin{lstlisting}[style=JavaStyle,title={DestinationController.java (excerpts)}]
+@GetMapping
+@PreAuthorize("hasAnyRole('TOURIST','TOURISM_OPERATOR',"
+    + "'ADMIN','TOURISM_AGENT','HOTEL_MANAGER')")
+public ResponseEntity<List<DestinationResponse>> search(...) {
+    // ...
+}
+
+@PostMapping
+@PreAuthorize("hasAnyRole('ADMIN','TOURISM_OPERATOR')")
+public ResponseEntity<DestinationResponse> create(
+        @Valid @RequestBody DestinationRequest request) {
+    // ...
+}
+
+@DeleteMapping("/{id}")
+@PreAuthorize("hasRole('ADMIN')")
+public ResponseEntity<Void> delete(@PathVariable UUID id) {
+    // ...
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{AccommodationController -- Ownership SpEL}
+\begin{lstlisting}[style=JavaStyle,title={AccommodationController.java (excerpts)}]
+// Anyone authenticated can list hotels
+@GetMapping
+@PreAuthorize("hasAnyRole('TOURIST','HOTEL_MANAGER',"
+    + "'ADMIN','TOURISM_OPERATOR','TOURISM_AGENT')")
+public ResponseEntity<List<AccommodationResponse>> list() { ... }
+
+// Create: manager or admin
+@PostMapping
+@PreAuthorize("hasAnyRole('HOTEL_MANAGER','ADMIN')")
+public ResponseEntity<AccommodationResponse> create(
+        @Valid @RequestBody AccommodationRequest request,
+        @AuthenticationPrincipal Jwt jwt) { ... }
+
+// Update: admin, OR the manager who owns this hotel
+@PutMapping("/{hotelId}")
+@PreAuthorize("hasRole('ADMIN') or "
+    + "(hasRole('HOTEL_MANAGER') and "
+    + "@ownershipGuard.canModifyAccommodation("
+    + "#hotelId, authentication))")
+public ResponseEntity<AccommodationResponse> update(
+        @PathVariable UUID hotelId,
+        @Valid @RequestBody AccommodationRequest request) { ... }
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{BookingController -- Tourist Ownership}
+\begin{lstlisting}[style=JavaStyle,title={BookingController.java (excerpts)}]
+// Create: only tourists book
+@PostMapping
+@PreAuthorize("hasRole('TOURIST')")
+public ResponseEntity<BookingResponse> create(
+        @Valid @RequestBody BookingRequest request,
+        @AuthenticationPrincipal Jwt jwt) { ... }
+
+// View own bookings
+@GetMapping("/mine")
+@PreAuthorize("hasRole('TOURIST')")
+public ResponseEntity<List<BookingResponse>> mine(
+        @AuthenticationPrincipal Jwt jwt) { ... }
+
+// View specific booking: admin OR the owner
+@GetMapping("/{bookingId}")
+@PreAuthorize("hasRole('ADMIN') or "
+    + "@ownershipGuard.ownsBooking(#bookingId, authentication)")
+public ResponseEntity<BookingResponse> getById(
+        @PathVariable UUID bookingId) { ... }
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{@AuthenticationPrincipal in Service Calls}
+\begin{lstlisting}[style=JavaStyle,title={AccommodationController.java -- using JWT in service}]
+@PostMapping
+@PreAuthorize("hasAnyRole('HOTEL_MANAGER','ADMIN')")
+public ResponseEntity<AccommodationResponse> create(
+        @Valid @RequestBody AccommodationRequest request,
+        @AuthenticationPrincipal Jwt jwt) {
+    // Pass the JWT to the service so it can stamp
+    // managerSub = jwt.getSubject()
+    return ResponseEntity
+        .status(HttpStatus.CREATED)
+        .body(accommodationService.create(request, jwt));
+}
+\end{lstlisting}
+  \begin{PracticalExample}{managerSub Stamping}
+    When a \texttt{HOTEL\_MANAGER} creates a hotel,
+    \texttt{AccommodationService.create()} sets
+    \texttt{accommodation.setManagerSub(jwt.getSubject())}
+    so ownership can be verified later.
+  \end{PracticalExample}
+\end{frame}
+
+\begin{frame}{Best Practices for Method Security}
+  \begin{columns}
+    \begin{column}{0.48\textwidth}
+      \textbf{Do:}
+      \begin{itemize}
+        \item Use \texttt{@PreAuthorize} for access control
+        \item Keep SpEL expressions readable
+        \item Delegate complex checks to named beans
+              (\texttt{@ownershipGuard})
+        \item Test each \texttt{@PreAuthorize} with
+              \texttt{MockMvc + jwt()}
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Avoid:}
+      \begin{itemize}
+        \item Long inline SpEL -- extract to a service
+        \item Combining too many conditions in one expression
+        \item Using \texttt{@PostAuthorize} for resource
+              access (data already fetched before check)
+        \item Skipping tests for \texttt{403} paths
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \vspace{6pt}
+  \begin{Remember}{Security is not Business Logic}
+    Keep \texttt{@PreAuthorize} out of service classes.
+    Controllers own access control; services own
+    business logic.
+  \end{Remember}
+\end{frame}

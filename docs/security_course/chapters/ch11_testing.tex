@@ -1,0 +1,221 @@
+%% ============================================================
+%% Chapter 11: Security Testing
+%% ============================================================
+\section{Security Testing}
+
+\begin{frame}{Why Test Security?}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      Security bugs are \textbf{silent}: a misconfigured
+      \texttt{@PreAuthorize} doesn't throw an exception --
+      it just quietly allows the wrong user in.\\[6pt]
+      \textbf{What we test:}
+      \begin{itemize}
+        \item Unauthenticated access $\to$ 401
+        \item Wrong role $\to$ 403
+        \item AI agent blocked from booking $\to$ 403
+        \item Hotel manager updates own hotel $\to$ 200
+        \item Hotel manager updates other's hotel $\to$ 403
+        \item Role hierarchy: \texttt{ADMIN} implies \texttt{TOURIST}
+        \item \texttt{TOURISM\_AGENT} isolation
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{SecurityWarning}{No Tests = No Guarantee}
+        Without security tests, a refactor of
+        \texttt{SecurityConfig} could silently break
+        all authorization rules. Tests are your
+        safety net.
+      \end{SecurityWarning}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Spring Security Test -- jwt() Post Processor}
+\begin{lstlisting}[style=JavaStyle,title={Import}]
+import static org.springframework.security.test.web.servlet
+    .request.SecurityMockMvcRequestPostProcessors.jwt;
+\end{lstlisting}
+\begin{lstlisting}[style=JavaStyle,title={Usage pattern}]
+mockMvc.perform(get("/api/v1/destinations")
+    .with(jwt()
+        .jwt(j -> j.subject("alice-sub"))
+        .authorities(
+            new SimpleGrantedAuthority("ROLE_TOURIST"))))
+    .andExpect(status().isOk());
+\end{lstlisting}
+  \begin{KeyConcept}{No Real Token Needed}
+    \texttt{jwt()} injects a fake \texttt{Jwt} directly
+    into the \texttt{SecurityContext} -- \textbf{no Keycloak
+    connection needed} in tests.\\[4pt]
+    This is the \textbf{only} approved way to test with
+    JWT in this course. No local token minting.
+  \end{KeyConcept}
+\end{frame}
+
+\begin{frame}[fragile]{ApiSecurityIntegrationTests -- Setup}
+\begin{lstlisting}[style=JavaStyle,title={ApiSecurityIntegrationTests.java}]
+@SpringBootTest
+@AutoConfigureMockMvc
+@Transactional
+class ApiSecurityIntegrationTests {
+
+    @Autowired MockMvc mockMvc;
+    @Autowired AccommodationRepository accommodationRepository;
+
+    private UUID ownedHotelId;
+    private UUID otherHotelId;
+
+    @BeforeEach
+    void setUp() {
+        Accommodation owned = accommodationRepository.save(
+            Accommodation.builder()
+                .name("Carthage Palace")
+                .managerSub("manager-owner-sub")
+                .build());
+        ownedHotelId = owned.getId();
+        // ... save another hotel with different managerSub
+    }
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{Test: Anonymous Returns 401}
+\begin{lstlisting}[style=JavaStyle]
+@Test
+void destinationsWithoutToken_returnsUnauthorized()
+        throws Exception {
+    mockMvc.perform(get("/api/v1/destinations"))
+        .andExpect(status().isUnauthorized());
+}
+\end{lstlisting}
+  \vspace{6pt}
+  \begin{PracticalExample}{Every Protected Route}
+    Every \texttt{@Test} should have a companion test
+    verifying that the route returns \textbf{401}
+    without a token. If it returns 200, the route is
+    publicly exposed.
+  \end{PracticalExample}
+\end{frame}
+
+\begin{frame}[fragile]{Test: AI Agent Cannot Create Bookings}
+\begin{lstlisting}[style=JavaStyle]
+@Test
+void createBookingWithAgent_returnsForbidden()
+        throws Exception {
+    String body = """
+        {"currency":"TND","items":[
+            {"bookableOfferingId":"%s","quantity":1}
+        ]}""".formatted(UUID.randomUUID());
+
+    mockMvc.perform(post("/api/v1/bookings")
+        .with(jwt()
+            .jwt(j -> j.subject(
+                "service-account-tourism-agent"))
+            .authorities(new SimpleGrantedAuthority(
+                "ROLE_TOURISM_AGENT")))
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(body))
+        .andExpect(status().isForbidden());
+}
+\end{lstlisting}
+  Verifies AI agent isolation: \texttt{TOURISM\_AGENT} cannot book.
+\end{frame}
+
+\begin{frame}[fragile]{Test: Hotel Owner Can Update Own Hotel}
+\begin{lstlisting}[style=JavaStyle]
+@Test
+void hotelUpdateByOwner_returnsOk() throws Exception {
+    String body = """
+        {"name":"Carthage Palace Updated",
+         "category":"HOTEL","starRating":5,
+         "checkInHour":14,"checkOutHour":12}""";
+
+    mockMvc.perform(put("/api/v1/hotels/" + ownedHotelId)
+        .with(jwt()
+            .jwt(j -> j.subject("manager-owner-sub"))
+            .authorities(new SimpleGrantedAuthority(
+                "ROLE_HOTEL_MANAGER")))
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(body))
+        .andExpect(status().isOk());
+}
+\end{lstlisting}
+  JWT \texttt{sub} = \texttt{"manager-owner-sub"} matches the
+  hotel's stored \texttt{managerSub}.
+\end{frame}
+
+\begin{frame}[fragile]{Test: Cross-Manager Blocked (BOLA Test)}
+\begin{lstlisting}[style=JavaStyle]
+@Test
+void hotelUpdateByOtherManager_returnsForbidden()
+        throws Exception {
+    mockMvc.perform(put("/api/v1/hotels/" + otherHotelId)
+        .with(jwt()
+            .jwt(j -> j
+                .subject("manager-owner-sub")
+                .claim("managed_hotel_id",
+                    "00000000-0000-0000-0000-000000000000"))
+            .authorities(new SimpleGrantedAuthority(
+                "ROLE_HOTEL_MANAGER")))
+        .contentType(MediaType.APPLICATION_JSON)
+        .content("{...}"))
+        .andExpect(status().isForbidden());
+}
+\end{lstlisting}
+  Valid role, \textbf{wrong} hotel -- \texttt{OwnershipGuardService}
+  returns \texttt{false} $\to$ 403.
+\end{frame}
+
+\begin{frame}[fragile]{SecurityConfigurationTests -- Role Hierarchy}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfigurationTests.java}]
+@Test
+void roleHierarchyGrantsAdminImpliedHumanRolesAndIsolatesAiAgent() {
+    var adminAuth = List.of(
+        new SimpleGrantedAuthority("ROLE_ADMIN"));
+    Set<String> adminRoles = roleHierarchy
+        .getReachableGrantedAuthorities(adminAuth)
+        .stream().map(GrantedAuthority::getAuthority)
+        .collect(Collectors.toSet());
+
+    assertThat(adminRoles).contains(
+        "ROLE_ADMIN","ROLE_HOTEL_MANAGER",
+        "ROLE_TOURISM_OPERATOR","ROLE_TOURIST");
+    // AI agent must NOT be reachable from ADMIN
+    assertThat(adminRoles)
+        .doesNotContain("ROLE_TOURISM_AGENT");
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}{Security Test Strategy Summary}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{Test patterns to cover:}
+      \begin{enumerate}
+        \item Anonymous $\to$ 401 for every protected route
+        \item Correct role $\to$ 2xx
+        \item Wrong role $\to$ 403
+        \item Ownership match $\to$ 2xx
+        \item Ownership mismatch $\to$ 403
+        \item AI Agent blocked from write ops
+        \item Role hierarchy correctness
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{LetsPractice}{Lab 11 Exercise}
+        Add a test verifying that
+        \texttt{TOURISM\_AGENT} with no token
+        returns 401 on destinations,
+        and with a token returns 200
+        (read-only access is allowed).
+      \end{LetsPractice}
+    \end{column}
+  \end{columns}
+  \vspace{6pt}
+  \begin{Remember}{Test Classes}
+    \texttt{ApiSecurityIntegrationTests} -- HTTP-level tests\\
+    \texttt{SecurityConfigurationTests} -- unit tests for
+    hierarchy and ownership logic
+  \end{Remember}
+\end{frame}

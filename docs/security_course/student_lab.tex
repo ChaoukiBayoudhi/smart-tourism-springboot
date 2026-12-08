@@ -1,0 +1,448 @@
+% ============================================================
+%  student_lab.tex  --  SESAME Smart Tourism Security Lab
+%  Progressive student lab: Mandatory (1-3) + Advanced (4-5)
+%  Compile: latexmk -pdf -interaction=nonstopmode student_lab.tex
+% ============================================================
+\documentclass[aspectratio=169,10pt]{beamer}
+
+\input{preamble}
+
+\title[Smart Tourism -- Security Lab]{Smart Tourism Security Lab}
+\subtitle{Hands-On Security Implementation Guide}
+\author[SESAME 2026--2027]{SESAME Institute}
+\institute[SESAME]{%
+  \texttt{tn.sesame.smartTourism} \quad
+  Spring Boot 4.1.2 \textbullet{} Keycloak 26 \textbullet{} Java 25}
+\date[AY 2026--2027]{Academic Year 2026--2027}
+
+\begin{document}
+
+{
+\setbeamertemplate{footline}{}
+\begin{frame}[noframenumbering]
+  \titlepage
+\end{frame}
+}
+
+%% ── Lab Overview ─────────────────────────────────────────────
+\begin{frame}{Lab Overview}
+  \begin{columns}
+    \begin{column}{0.5\textwidth}
+      \textbf{Part I -- Mandatory Labs:}
+      \begin{enumerate}
+        \item Keycloak Resource Server Setup
+        \item JWT Role Extraction
+        \item Ownership Guard Implementation
+      \end{enumerate}
+      \vspace{8pt}
+      \textbf{Part II -- Advanced Labs:}
+      \begin{enumerate}
+        \setcounter{enumi}{3}
+        \item Custom JWT Claim Validation
+        \item AI Agent Isolation Pattern
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \begin{SecurityWarning}{Token Minting Forbidden}
+        These labs connect to a \textbf{real Keycloak 26}
+        instance provided by your instructor.\\[6pt]
+        Creating JWTs inside your Spring Boot application
+        is \textbf{strictly forbidden} in all labs.\\[6pt]
+        Use \texttt{jwt()} post-processor in tests.
+      \end{SecurityWarning}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+%% ============================================================
+%% PART I: MANDATORY LABS
+%% ============================================================
+\begin{frame}{}
+  \centering
+  \vspace{2em}
+  {\Large\bfseries\color{SesameNavy} Part I}\\[8pt]
+  {\large Mandatory Labs}\\[4pt]
+  \textit{Labs 1--3: Everyone must complete these}
+\end{frame}
+
+%%─────────────────────────────────────────────────────────────
+%% Lab 1: Resource Server Configuration
+%%─────────────────────────────────────────────────────────────
+\begin{frame}{Lab 1 -- Keycloak Resource Server Setup}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{Objective:} Configure the Smart Tourism API
+      as a Keycloak Resource Server.\\[6pt]
+      \textbf{Prerequisites:}
+      \begin{itemize}
+        \item Keycloak 26 running (provided by instructor)
+        \item Realm \texttt{smart-tourism} created
+        \item Client \texttt{smart-tourism-api} created
+        \item Your \texttt{pom.xml} includes
+              \texttt{spring-boot-starter-security-oauth2-resource-server}
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{block}{Deliverable}
+        \texttt{application.yml} with correct
+        \texttt{jwk-set-uri},
+        \texttt{expected-issuer},
+        and \texttt{expected-audience}.\\[4pt]
+        Run: \texttt{./mvnw test -Dtest=ApiSecurityIntegrationTests}
+        $\to$ all tests green.
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Lab 1 -- Step 1: application.yml}
+\begin{lstlisting}[style=YamlStyle,title={src/main/resources/application.yml -- fill in the blanks}]
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # TODO: Fill in the JWKS URI from your Keycloak
+          jwk-set-uri: http://<KEYCLOAK_HOST>:8080/realms/smart-tourism/protocol/openid-connect/certs
+
+app:
+  security:
+    # TODO: Fill in the expected issuer
+    expected-issuer: http://<KEYCLOAK_HOST>:8080/realms/smart-tourism
+    # TODO: Fill in the client ID as audience
+    expected-audience: smart-tourism-api
+    cors:
+      allowed-origins: http://localhost:3000
+\end{lstlisting}
+  Replace \texttt{<KEYCLOAK\_HOST>} with the host provided
+  by your instructor.
+\end{frame}
+
+\begin{frame}[fragile]{Lab 1 -- Step 2: Verify SecurityConfig}
+\begin{lstlisting}[style=JavaStyle,title={Verify these annotations exist in SecurityConfig.java}]
+@Configuration
+@EnableWebSecurity
+@EnableMethodSecurity  // <-- required for @PreAuthorize
+public class SecurityConfig { ... }
+\end{lstlisting}
+\begin{lstlisting}[style=JavaStyle,title={Verify oauth2ResourceServer block}]
+.oauth2ResourceServer(oauth2 -> oauth2
+    .jwt(jwt -> jwt
+        .decoder(jwtDecoder())
+        .jwtAuthenticationConverter(keycloakConverter)
+    )
+)
+\end{lstlisting}
+  \begin{LetsPractice}{Verification}
+    Run \texttt{destinationsWithoutToken\_returnsUnauthorized()}.\\
+    If it returns \textbf{401}, your security is active.
+  \end{LetsPractice}
+\end{frame}
+
+%%─────────────────────────────────────────────────────────────
+%% Lab 2: JWT Role Extraction
+%%─────────────────────────────────────────────────────────────
+\begin{frame}{Lab 2 -- JWT Role Extraction}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{Objective:} Ensure Keycloak realm roles are
+      correctly mapped to Spring \texttt{GrantedAuthority}
+      objects.\\[6pt]
+      \textbf{What you will implement / verify:}
+      \begin{itemize}
+        \item \texttt{KeycloakJwtAuthenticationConverter}
+              correctly reads \texttt{realm\_access.roles}
+        \item Each role is prefixed with \texttt{ROLE\_}
+        \item \texttt{preferred\_username} is set as principal
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{block}{Expected Mapping}
+        \scriptsize
+        Keycloak token:\\
+        \texttt{realm\_access.roles: ["TOURIST"]}\\[4pt]
+        Spring authority:\\
+        \texttt{ROLE\_TOURIST}\\[4pt]
+        \texttt{hasRole("TOURIST")} $\to$ \texttt{true}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Lab 2 -- Implement extractKeycloakRoles}
+\begin{lstlisting}[style=JavaStyle,title={KeycloakJwtAuthenticationConverter.java -- TODO}]
+private Set<GrantedAuthority> extractKeycloakRoles(Jwt jwt) {
+    Set<GrantedAuthority> authorities = new HashSet<>();
+
+    // TODO: Read jwt.getClaim("realm_access")
+    // Cast to Map<String, Object>
+    // Get the "roles" key
+    // For each role, add new SimpleGrantedAuthority("ROLE_" + role)
+
+    return authorities;
+}
+\end{lstlisting}
+  \begin{LetsPractice}{Test Your Implementation}
+    Write a unit test: create a \texttt{Jwt} with
+    \texttt{realm\_access.roles: ["TOURIST", "HOTEL\_MANAGER"]},
+    call \texttt{convert()}, and assert both
+    \texttt{ROLE\_TOURIST} and \texttt{ROLE\_HOTEL\_MANAGER}
+    are in the authorities.
+  \end{LetsPractice}
+\end{frame}
+
+\begin{frame}[fragile]{Lab 2 -- Verification Test}
+\begin{lstlisting}[style=JavaStyle,title={Verification: tourist can read destinations}]
+@Test
+void destinationsWithTourist_returnsOk() throws Exception {
+    mockMvc.perform(get("/api/v1/destinations")
+        .with(jwt()
+            .jwt(j -> j.subject("tourist-sub"))
+            .authorities(
+                new SimpleGrantedAuthority("ROLE_TOURIST"))))
+        .andExpect(status().isOk());
+}
+
+@Test
+void destinationsWithAgent_returnsOk() throws Exception {
+    mockMvc.perform(get("/api/v1/destinations")
+        .with(jwt()
+            .jwt(j -> j.subject("agent-sub"))
+            .authorities(
+                new SimpleGrantedAuthority("ROLE_TOURISM_AGENT"))))
+        .andExpect(status().isOk());
+}
+\end{lstlisting}
+\end{frame}
+
+%%─────────────────────────────────────────────────────────────
+%% Lab 3: Ownership Guard
+%%─────────────────────────────────────────────────────────────
+\begin{frame}{Lab 3 -- Ownership Guard Implementation}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{Objective:} Implement BOLA prevention via
+      \texttt{OwnershipGuardService}.\\[6pt]
+      \textbf{Scenario:}
+      \begin{itemize}
+        \item Hotel manager Alice creates a hotel --
+              \texttt{managerSub} = \texttt{jwt.getSubject()}
+        \item Alice can update it (sub matches)
+        \item Hotel manager Bob cannot update it (sub mismatch)
+        \item Admin can always update any hotel
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{SecurityWarning}{BOLA Test Required}
+        Your lab is \textbf{not complete} until the
+        ``cross-manager blocked'' test passes.\\[4pt]
+        \texttt{hotelUpdateByOtherManager\_returnsForbidden()}
+        must return \textbf{403}.
+      \end{SecurityWarning}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Lab 3 -- Step 1: Stamp managerSub on Create}
+\begin{lstlisting}[style=JavaStyle,title={AccommodationService.java -- TODO}]
+public AccommodationResponse create(
+        AccommodationRequest request, Jwt jwt) {
+    Accommodation acc = accommodationMapper.toEntity(request);
+
+    // TODO: Set managerSub from JWT subject
+    // acc.setManagerSub( ??? );
+
+    return accommodationMapper.toResponse(
+        accommodationRepository.save(acc));
+}
+\end{lstlisting}
+  \begin{LetsPractice}{Hint}
+    Use \texttt{jwt.getSubject()} to get the caller's
+    Keycloak UUID and stamp it as the \texttt{managerSub}.
+  \end{LetsPractice}
+\end{frame}
+
+\begin{frame}[fragile]{Lab 3 -- Step 2: Implement canModifyAccommodation}
+\begin{lstlisting}[style=JavaStyle,title={OwnershipGuardService.java -- TODO}]
+public boolean canModifyAccommodation(
+        UUID accommodationId, Authentication authentication) {
+    Jwt jwt = extractJwt(authentication);
+    if (jwt == null || accommodationId == null) return false;
+
+    // TODO: Get the caller's subject from jwt
+    // TODO: Look up the accommodation in the repository
+    // TODO: Compare callerSub with acc.getManagerSub()
+    // TODO: Return false if the accommodation doesn't exist
+
+    return false; // placeholder
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{Lab 3 -- Step 3: Wire SpEL in Controller}
+\begin{lstlisting}[style=JavaStyle,title={AccommodationController.java}]
+@PutMapping("/{hotelId}")
+@PreAuthorize(
+    "hasRole('ADMIN') or "
+    + "(hasRole('HOTEL_MANAGER') and "
+    + "@ownershipGuard.canModifyAccommodation("
+    + "#hotelId, authentication))")
+public ResponseEntity<AccommodationResponse> update(
+        @PathVariable UUID hotelId,
+        @Valid @RequestBody AccommodationRequest request) {
+    return ResponseEntity.ok(
+        accommodationService.update(hotelId, request));
+}
+\end{lstlisting}
+  Ensure the \texttt{@Service("ownershipGuard")} annotation
+  is on \texttt{OwnershipGuardService}.
+\end{frame}
+
+%% ============================================================
+%% PART II: ADVANCED LABS
+%% ============================================================
+\begin{frame}{}
+  \centering
+  \vspace{2em}
+  {\Large\bfseries\color{SesameNavy} Part II}\\[8pt]
+  {\large Advanced Labs}\\[4pt]
+  \textit{Labs 4--5: Optional -- for advanced students}
+\end{frame}
+
+%%─────────────────────────────────────────────────────────────
+%% Lab 4: Custom JWT Claim Validation
+%%─────────────────────────────────────────────────────────────
+\begin{frame}{Lab 4 -- Custom JWT Claim Validation}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{Objective:} Add a custom \texttt{OAuth2TokenValidator}
+      that rejects tokens not targeting the
+      \texttt{smart-tourism-api} audience.\\[6pt]
+      \textbf{What to implement:}
+      \begin{itemize}
+        \item Create a class implementing
+              \texttt{OAuth2TokenValidator<Jwt>}
+        \item Check \texttt{jwt.getAudience().contains(...)}
+        \item Return \texttt{OAuth2TokenValidatorResult.success()}
+              or \texttt{.failure(...)}
+        \item Add it to the \texttt{DelegatingOAuth2TokenValidator}
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{block}{Verification}
+        Test: craft a JWT with \texttt{aud: ["other-service"]}
+        using the \texttt{jwt()} post-processor.\\[4pt]
+        Expected: \textbf{401 Unauthorized}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Lab 4 -- AudienceValidator Skeleton}
+\begin{lstlisting}[style=JavaStyle,title={AudienceValidator.java -- TODO}]
+public class AudienceValidator
+        implements OAuth2TokenValidator<Jwt> {
+
+    private final String expectedAudience;
+
+    public AudienceValidator(String expectedAudience) {
+        this.expectedAudience = expectedAudience;
+    }
+
+    @Override
+    public OAuth2TokenValidatorResult validate(Jwt jwt) {
+        // TODO: Check jwt.getAudience() contains expectedAudience
+        // If yes: return OAuth2TokenValidatorResult.success()
+        // If no:  return OAuth2TokenValidatorResult.failure(
+        //           new OAuth2Error("invalid_token", "...", null))
+        return OAuth2TokenValidatorResult.success(); // placeholder
+    }
+}
+\end{lstlisting}
+\end{frame}
+
+%%─────────────────────────────────────────────────────────────
+%% Lab 5: AI Agent Isolation
+%%─────────────────────────────────────────────────────────────
+\begin{frame}{Lab 5 -- AI Agent Isolation Pattern}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{Objective:} Prove that \texttt{TOURISM\_AGENT}
+      is isolated and cannot gain human privileges.\\[6pt]
+      \textbf{Tasks:}
+      \begin{enumerate}
+        \item Write a test: \texttt{TOURISM\_AGENT} requests
+              \texttt{GET /api/v1/destinations} $\to$ 200
+        \item Write a test: \texttt{TOURISM\_AGENT} requests
+              \texttt{POST /api/v1/bookings} $\to$ 403
+        \item Modify \texttt{SecurityConfigurationTests} to
+              assert the agent's reachable authorities
+              contain \textbf{only} \texttt{ROLE\_TOURISM\_AGENT}
+        \item Try adding \texttt{TOURISM\_AGENT} to the
+              role hierarchy temporarily -- observe what breaks
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{SecurityWarning}{Critical Test}
+        Test 2 (\texttt{TOURISM\_AGENT} booking $\to$ 403)
+        is a \textbf{critical security test}.
+        Any regression that makes it return 2xx
+        would mean AI agents can place bookings.
+      \end{SecurityWarning}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Lab 5 -- Verification Tests}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfigurationTests.java -- to add}]
+@Test
+void agentHasNoImpliedRoles() {
+    Collection<? extends GrantedAuthority> agentAuth =
+        roleHierarchy.getReachableGrantedAuthorities(
+            List.of(new SimpleGrantedAuthority(
+                "ROLE_TOURISM_AGENT")));
+    Set<String> agentRoles = agentAuth.stream()
+        .map(GrantedAuthority::getAuthority)
+        .collect(Collectors.toSet());
+
+    // Agent should ONLY have its own role
+    assertThat(agentRoles)
+        .containsExactly("ROLE_TOURISM_AGENT");
+}
+\end{lstlisting}
+\end{frame}
+
+%% ── Summary ──────────────────────────────────────────────────
+\begin{frame}{Lab Completion Checklist}
+  \begin{columns}
+    \begin{column}{0.48\textwidth}
+      \textbf{Mandatory (required):}
+      \begin{itemize}
+        \item[$\square$] Lab 1: \texttt{application.yml} configured
+        \item[$\square$] Lab 1: \texttt{destinationsWithoutToken} $\to$ 401
+        \item[$\square$] Lab 2: Role extraction working
+        \item[$\square$] Lab 2: Tourist/Agent $\to$ 200 on destinations
+        \item[$\square$] Lab 3: \texttt{managerSub} stamped on create
+        \item[$\square$] Lab 3: Owner update $\to$ 200
+        \item[$\square$] Lab 3: Cross-manager $\to$ 403
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Advanced (bonus):}
+      \begin{itemize}
+        \item[$\square$] Lab 4: Custom audience validator
+        \item[$\square$] Lab 4: Wrong audience $\to$ 401
+        \item[$\square$] Lab 5: Agent isolation tests pass
+        \item[$\square$] Lab 5: Hierarchy does not include agent
+      \end{itemize}
+      \vspace{8pt}
+      \begin{Remember}{No Token Minting}
+        Never call \texttt{Jwts.builder()} or
+        similar in your solutions. Use
+        \texttt{jwt()} in tests.
+      \end{Remember}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\end{document}

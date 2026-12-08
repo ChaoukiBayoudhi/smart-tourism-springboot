@@ -1,0 +1,428 @@
+% ============================================================================
+% Chapter 10 --- Web Security for the Smart Tourism API
+% Smart Tourism --- Spring Boot \bootver\ Security Guide
+% ============================================================================
+
+\chapter{Web Security for the Smart Tourism API}
+\label{ch:web_security}
+
+\begin{conceptBoxEnv}{Chapter Objectives}
+\begin{itemize}[leftmargin=*]
+  \item Configure CORS to control which origins may call the Smart Tourism API.
+  \item Understand why CSRF protection is \emph{disabled} for stateless
+        bearer-token APIs --- and when it must be enabled.
+  \item Eliminate unnecessary server-side sessions.
+  \item Add security-hardening HTTP headers.
+  \item Defend against XSS, SQL injection, and mass assignment.
+  \item Understand HTTPS requirements and their role in JWT security.
+  \item Survey rate-limiting as a defence against brute force and enumeration.
+\end{itemize}
+\end{conceptBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{CORS --- Cross-Origin Resource Sharing}
+% -------------------------------------------------------------------------
+
+A browser will block an Ajax call from \texttt{http://localhost:3000} to
+\texttt{http://localhost:8081} unless the server explicitly allows the
+origin. This is the \emph{Same-Origin Policy}, and CORS is the mechanism
+to selectively relax it.
+
+\subsection{CORS in Spring Boot}
+
+\begin{lstlisting}[style=javastyle,caption={SecurityConfig.java -- CORS configuration bean}]
+@Bean
+public CorsConfigurationSource corsConfigurationSource() {
+    CorsConfiguration config = new CorsConfiguration();
+
+    // Allowed origins --- SPA dev server and production domain
+    config.setAllowedOrigins(List.of(
+        "http://localhost:3000",           // React dev
+        "https://app.smarttourism.tn"      // Production SPA
+    ));
+
+    // Allowed HTTP methods
+    config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE",
+                                     "PATCH", "OPTIONS"));
+
+    // Headers the browser is allowed to send
+    config.setAllowedHeaders(List.of("Authorization", "Content-Type",
+                                     "Accept", "X-Requested-With"));
+
+    // Expose the Location header to the browser (e.g. after 201 Created)
+    config.setExposedHeaders(List.of("Location"));
+
+    // Allow cookies/credentials in cross-origin requests
+    config.setAllowCredentials(true);
+
+    // Cache preflight for 1 hour
+    config.setMaxAge(3600L);
+
+    UrlBasedCorsConfigurationSource source =
+        new UrlBasedCorsConfigurationSource();
+    source.registerCorsConfiguration("/api/**", config);
+    return source;
+}
+\end{lstlisting}
+
+Wire this into the security filter chain:
+
+\begin{lstlisting}[style=javastyle,caption={SecurityConfig -- apply CORS source}]
+http.cors(cors -> cors.configurationSource(corsConfigurationSource()))
+\end{lstlisting}
+
+\begin{warnBoxEnv}{Never Use \texttt{setAllowedOrigins(List.of("*"))} with Credentials}
+Combining \texttt{allowedOrigins("*")} and \texttt{allowCredentials(true)}
+is a configuration error; Spring Boot will throw an exception. Even with
+\texttt{allowCredentials(false)}, a wildcard origin in production is
+dangerous because it allows any website to call your API in the browser
+context.
+\end{warnBoxEnv}
+
+\begin{mistakeBoxEnv}{CORS Is Not an Authorization Mechanism}
+CORS is enforced by the browser only. A curl request or Postman call ignores
+CORS headers entirely. CORS prevents \emph{browser-based cross-origin
+requests} but provides \emph{no server-side protection}. Authorization
+(bearer tokens + \texttt{@PreAuthorize}) is the real server-side control.
+\end{mistakeBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{CSRF --- Why It Is Disabled for Bearer-Token APIs}
+% -------------------------------------------------------------------------
+
+\subsection{What CSRF Attacks Exploit}
+
+Cross-Site Request Forgery exploits the browser's automatic inclusion of
+\textbf{cookies} in cross-origin requests. A malicious site can silently
+issue a form POST that the victim's browser sends with their session cookie
+attached, tricking the server into performing an action on their behalf.
+
+\subsection{Why CSRF Does Not Apply Here}
+
+The Smart Tourism API is \textbf{stateless} and uses \textbf{Bearer tokens},
+not cookies:
+
+\begin{itemize}[leftmargin=*]
+  \item The API never issues a session cookie.
+  \item The \texttt{Authorization: Bearer \ldots} header is \emph{not}
+        automatically sent by the browser --- it must be explicitly set by
+        JavaScript code.
+  \item A CSRF attacker cannot read the access token (same-origin policy
+        prevents cross-origin JavaScript from reading the response from which
+        the token was obtained).
+  \item Therefore, the CSRF attack vector does not exist for a pure
+        stateless bearer API.
+\end{itemize}
+
+\begin{lstlisting}[style=javastyle,caption={SecurityConfig -- CSRF disabled for bearer API}]
+http.csrf(AbstractHttpConfigurer::disable)
+\end{lstlisting}
+
+\begin{conceptBoxEnv}{When CSRF Must Be Enabled}
+If the application ever serves HTML forms with cookie-based authentication
+(e.g., \texttt{HttpSession} login), CSRF \emph{must} be re-enabled with
+\texttt{CsrfTokenRepository}. The current Smart Tourism architecture
+(stateless REST + JWT) does not fall into this category.
+\end{conceptBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Session Management}
+% -------------------------------------------------------------------------
+
+The Smart Tourism API creates \emph{no server-side sessions}. This is
+configured by:
+
+\begin{lstlisting}[style=javastyle,caption={SecurityConfig -- stateless session policy}]
+http.sessionManagement(sm ->
+    sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
+\end{lstlisting}
+
+This setting means:
+\begin{itemize}[leftmargin=*]
+  \item Spring Security will never create or consult an \texttt{HttpSession}.
+  \item No \texttt{JSESSIONID} cookie is ever sent to the client.
+  \item Each request is fully self-contained --- it must carry a valid JWT.
+  \item Session fixation and session hijacking attacks are impossible
+        (there is no session to hijack).
+\end{itemize}
+
+% -------------------------------------------------------------------------
+\section{Security Headers}
+% -------------------------------------------------------------------------
+
+HTTP security headers instruct browsers to apply additional protections.
+Spring Security provides defaults through \texttt{headers()} customization.
+
+\begin{lstlisting}[style=javastyle,caption={SecurityConfig -- security headers}]
+http.headers(headers -> headers
+    // X-Content-Type-Options: nosniff --- prevent MIME sniffing
+    .contentTypeOptions(Customizer.withDefaults())
+
+    // X-Frame-Options: DENY --- prevent clickjacking
+    .frameOptions(fo -> fo.deny())
+
+    // HTTP Strict Transport Security --- force HTTPS for 1 year
+    .httpStrictTransportSecurity(hsts -> hsts
+        .includeSubDomains(true)
+        .maxAgeInSeconds(31536000))
+
+    // Content-Security-Policy (for any HTML error pages)
+    .contentSecurityPolicy(csp ->
+        csp.policyDirectives(
+            "default-src 'self'; " +
+            "script-src 'self'; " +
+            "object-src 'none'"))
+
+    // Referrer-Policy
+    .referrerPolicy(rp ->
+        rp.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy
+            .STRICT_ORIGIN_WHEN_CROSS_ORIGIN))
+);
+\end{lstlisting}
+
+\begin{longtable}{@{}lll@{}}
+\toprule
+\textbf{Header} & \textbf{Purpose} & \textbf{Smart Tourism value} \\
+\midrule
+\texttt{X-Content-Type-Options} & Stop MIME sniffing & \texttt{nosniff} \\
+\texttt{X-Frame-Options}        & Prevent clickjacking & \texttt{DENY} \\
+\texttt{Strict-Transport-Security} & Force HTTPS & max-age=31536000 \\
+\texttt{Content-Security-Policy} & Restrict resource loading & \texttt{default-src 'self'} \\
+\texttt{Referrer-Policy}        & Control referer leakage & \texttt{strict-origin-when-cross-origin} \\
+\bottomrule
+\end{longtable}
+
+% -------------------------------------------------------------------------
+\section{HTTPS and TLS}
+% -------------------------------------------------------------------------
+
+As discussed in Chapter~\ref{ch:jwt}, JWTs are signed but not encrypted.
+If transmitted over HTTP, any network observer can read the claims
+(including the user's email and roles) and replay the token.
+
+\textbf{HTTPS is mandatory for all production deployments.}
+
+\begin{lstlisting}[style=propstyle,caption={application-prod.properties -- TLS configuration}]
+server.ssl.enabled=true
+server.ssl.key-store=${SSL_KEYSTORE_PATH}
+server.ssl.key-store-password=${SSL_KEYSTORE_PASSWORD}
+server.ssl.key-store-type=PKCS12
+server.ssl.protocol=TLS
+server.ssl.enabled-protocols=TLSv1.3,TLSv1.2
+# Redirect HTTP to HTTPS
+server.port=8443
+\end{lstlisting}
+
+\begin{tipBoxEnv}{Use a Reverse Proxy for TLS Termination}
+In production, TLS is typically terminated at an Nginx or AWS ALB proxy.
+The Spring Boot application then receives plain HTTP traffic from the proxy
+on an internal network. The proxy must set \texttt{X-Forwarded-Proto: https}
+so Spring Boot reports the correct scheme in links and redirects.
+\end{tipBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Cross-Site Scripting (XSS)}
+% -------------------------------------------------------------------------
+
+XSS allows an attacker to inject malicious JavaScript into a web page viewed
+by other users. For a REST API that returns JSON, XSS is primarily a concern
+for the \emph{client} application, but the server should still:
+
+\begin{enumerate}[leftmargin=*]
+  \item Set \texttt{Content-Type: application/json} (never serve HTML from
+        API endpoints with user-controlled content).
+  \item Sanitize all user-supplied data before persisting it to the database
+        (or sanitize on output rendering).
+  \item Use Jackson's default behavior --- it escapes HTML special characters
+        in JSON string values.
+  \item Set \texttt{X-Content-Type-Options: nosniff} (see above) to prevent
+        browsers from interpreting JSON as HTML.
+\end{enumerate}
+
+\begin{lstlisting}[style=javastyle,caption={Entity validation to prevent stored XSS via input}]
+// In AttractionDTO
+public record AttractionDTO(
+    @NotBlank @Size(max = 200)
+    @Pattern(regexp = "^[\\p{L}\\p{N} .,;:!?()'\\-]+$",
+             message = "Name contains invalid characters")
+    String name,
+
+    @NotBlank @Size(max = 2000)
+    String description,  // sanitized on output by HTML encoder if needed
+
+    @NotNull @DecimalMin("0.0")
+    BigDecimal price
+) {}
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{SQL Injection}
+% -------------------------------------------------------------------------
+
+SQL injection occurs when attacker-controlled input is concatenated into
+SQL queries. Spring Data JPA and Hibernate use parameterized queries by
+default, which makes this attack virtually impossible for standard
+repository operations.
+
+\begin{lstlisting}[style=javastyle,caption={Safe: Spring Data JPA parameterized query}]
+// Safe --- the parameter is always bound, never concatenated
+@Query("SELECT a FROM Attraction a WHERE a.city = :city AND a.active = true")
+List<Attraction> findByCityAndActive(@Param("city") String city);
+\end{lstlisting}
+
+\begin{warnBoxEnv}{Native Queries Require Extra Care}
+If you use \texttt{@Query(value="...", nativeQuery=true)} or the
+\texttt{EntityManager}, ensure you use named parameters (\texttt{:param}) or
+positional parameters (\texttt{?1}), never string concatenation. Always
+use \texttt{TypedQuery} with \texttt{setParameter()}.
+\end{warnBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Mass Assignment}
+% -------------------------------------------------------------------------
+
+Mass assignment (also called \emph{over-posting}) occurs when a controller
+maps the entire incoming HTTP body directly to a JPA entity that includes
+sensitive fields (e.g., \texttt{isAdmin}, \texttt{createdAt}, \texttt{id}).
+
+\begin{lstlisting}[style=javastyle,caption={VULNERABLE -- direct entity binding (never do this)}]
+// BAD: an attacker can POST {"id":999, "isAdmin":true}
+@PostMapping("/users")
+public User createUser(@RequestBody User user) { // <-- DANGEROUS
+    return userRepository.save(user);
+}
+\end{lstlisting}
+
+\begin{lstlisting}[style=javastyle,caption={SAFE -- use a dedicated DTO}]
+// GOOD: UserCreateDTO only exposes fields the client may set
+@PostMapping("/users")
+public ResponseEntity<UserResponseDTO> createUser(
+        @Valid @RequestBody UserCreateDTO dto) {
+    User user = userMapper.toEntity(dto);   // controlled field mapping
+    user.setRole(UserRole.TRAVELER);        // role set server-side
+    user.setCreatedAt(Instant.now());       // server-side timestamp
+    User saved = userRepository.save(user);
+    return ResponseEntity
+        .created(URI.create("/api/v1/users/" + saved.getId()))
+        .body(userMapper.toResponseDto(saved));
+}
+\end{lstlisting}
+
+The key principle: use separate Request DTOs (what the client sends) and
+Response DTOs (what the server returns). Never expose JPA entities directly
+in controller method signatures.
+
+% -------------------------------------------------------------------------
+\section{Rate Limiting}
+% -------------------------------------------------------------------------
+
+Rate limiting protects against brute-force attacks, credential stuffing,
+and API enumeration. While Keycloak handles authentication rate limiting
+(brute-force protection per user), the Spring Boot API should also limit
+calls at the endpoint level.
+
+\begin{lstlisting}[style=xmlstyle,caption={pom.xml -- Bucket4j rate limiting dependency}]
+<dependency>
+    <groupId>com.bucket4j</groupId>
+    <artifactId>bucket4j-core</artifactId>
+    <version>8.10.1</version>
+</dependency>
+\end{lstlisting}
+
+\begin{lstlisting}[style=javastyle,caption={RateLimitingFilter.java -- per-IP rate limiting}]
+@Component
+@Order(Ordered.HIGHEST_PRECEDENCE + 1)
+public class RateLimitingFilter extends OncePerRequestFilter {
+
+    private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
+
+    private Bucket createBucket() {
+        return Bucket.builder()
+            .addLimit(Bandwidth.classic(100, Refill.greedy(100,
+                      Duration.ofMinutes(1))))
+            .build();
+    }
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest request,
+            HttpServletResponse response, FilterChain chain)
+            throws ServletException, IOException {
+
+        String ip = request.getRemoteAddr();
+        Bucket bucket = buckets.computeIfAbsent(ip, k -> createBucket());
+
+        if (bucket.tryConsume(1)) {
+            chain.doFilter(request, response);
+        } else {
+            response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
+            response.setContentType("application/json");
+            response.getWriter().write(
+                "{\"error\":\"Too many requests --- try again later\"}");
+        }
+    }
+}
+\end{lstlisting}
+
+\begin{tipBoxEnv}{Rate Limiting in Production}
+For production, use a distributed rate limiter backed by Redis
+(Bucket4j + Redis or Spring Cloud Gateway) so limits persist across
+multiple application instances and survive restarts.
+\end{tipBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{OWASP API Security Top 10 --- Mapping to Smart Tourism}
+% -------------------------------------------------------------------------
+
+\begin{longtable}{@{}lll@{}}
+\toprule
+\textbf{OWASP Risk (\cite{owaspapi})} & \textbf{Smart Tourism mitigation} & \textbf{Chapter} \\
+\midrule
+API1: BOLA            & OwnershipGuardService + \texttt{@PreAuthorize} & Ch.~5 \\
+API2: Broken Auth     & Keycloak + JWT validation                      & Ch.~7, 8 \\
+API3: Object Exposure & DTO pattern (no entity exposure)               & Ch.~10 \\
+API4: Resource Limit  & Bucket4j rate limiting                         & Ch.~10 \\
+API5: Broken Auth     & Role hierarchy + method security               & Ch.~5 \\
+API6: Unrestricted Ele.& \texttt{@Valid} + DTO mapping                 & Ch.~10 \\
+API7: Security Misc.  & Security headers, HTTPS, CORS                 & Ch.~10 \\
+API8: Injection       & JPA parameterized queries                      & Ch.~10 \\
+API9: Improper Assets & Profile-based config; no debug in prod        & Ch.~9 \\
+API10: Unsafe Consump.& Validate all external data                     & Ch.~10 \\
+\bottomrule
+\end{longtable}
+
+% -------------------------------------------------------------------------
+\section{Summary}
+% -------------------------------------------------------------------------
+
+\begin{tipBoxEnv}{Web Security Checklist for Smart Tourism}
+\begin{itemize}[leftmargin=*]
+  \item CORS: explicitly list allowed origins; never wildcard + credentials.
+  \item CSRF: disabled (stateless bearer API --- no cookies, no sessions).
+  \item Sessions: \texttt{STATELESS} --- no \texttt{JSESSIONID} ever created.
+  \item Headers: \texttt{nosniff}, \texttt{DENY} frame, HSTS, CSP.
+  \item HTTPS mandatory in production; use TLS~1.3.
+  \item All inputs validated with \texttt{@Valid} and Bean Validation.
+  \item DTOs used for all request and response bodies --- never raw entities.
+  \item JPA parameterized queries prevent SQL injection by default.
+  \item Rate limiting applied at API gateway or filter level.
+\end{itemize}
+\end{tipBoxEnv}
+
+\begin{exerciseBoxEnv}{Exercise 10.1 --- Verify Security Headers}
+\obj{Confirm that the Smart Tourism API returns the expected security headers.}
+\begin{enumerate}[leftmargin=*]
+  \item Start the application.
+  \item Run:
+\begin{lstlisting}[style=bashstyle]
+curl -I -H "Authorization: Bearer $TOKEN" \
+  http://localhost:8081/api/v1/attractions
+\end{lstlisting}
+  \item Verify the following headers are present:
+    \texttt{X-Content-Type-Options: nosniff},
+    \texttt{X-Frame-Options: DENY}.
+  \item Optionally install
+        \href{https://securityheaders.com}{securityheaders.com}
+        or use the browser DevTools Network tab on a deployed endpoint.
+\end{enumerate}
+\expected{All listed headers present with correct values.}
+\end{exerciseBoxEnv}

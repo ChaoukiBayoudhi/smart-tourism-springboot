@@ -1,0 +1,232 @@
+%% ============================================================
+%% Chapter 2: Spring Security Architecture
+%% ============================================================
+\section{Spring Security Architecture}
+
+\begin{frame}{Defense in Depth}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      Spring Security is a \textbf{Servlet Filter}-based framework:
+      \begin{itemize}
+        \item Requests pass through a \textbf{chain of filters}
+              before reaching any controller
+        \item Each filter has a \textbf{single responsibility}
+        \item Filters can \textbf{halt the chain} (send 401/403)
+              or allow it to continue
+        \item Configuration is entirely in \textbf{Java beans}
+              -- no XML required
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{KeyConcept}{Filter Chain}
+        A request must pass through \textit{every} filter
+        in the \texttt{SecurityFilterChain} before
+        reaching your business code.
+      \end{KeyConcept}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{DelegatingFilterProxy: The Bridge}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      \textbf{The problem:} Servlet container manages its own filters,
+      but Spring Security filters are Spring beans.\\[8pt]
+      \textbf{Solution:} \texttt{DelegatingFilterProxy}
+      \begin{itemize}
+        \item Lives in the Servlet container's filter chain
+        \item Lazily fetches the \texttt{FilterChainProxy}
+              bean from the \texttt{ApplicationContext}
+        \item Delegates all calls to Spring-managed filters
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{tikzpicture}[
+        box/.style={rectangle,draw=SesameBlue,
+                    fill=SesameLightBlue!20,rounded corners=2pt,
+                    text width=3cm,align=center,
+                    minimum height=0.7cm,font=\scriptsize},
+        arr/.style={-Stealth,SesameBlue,thick}
+      ]
+        \node[box,fill=SesameNavy!20] (servlet) {Servlet Container};
+        \node[box,below=0.4cm of servlet] (dfp) {DelegatingFilterProxy};
+        \node[box,below=0.4cm of dfp] (fcp) {FilterChainProxy};
+        \node[box,below=0.4cm of fcp,fill=SesameGreen!15] (spring) {Spring Context};
+        \draw[arr] (servlet) -- (dfp);
+        \draw[arr] (dfp) -- (fcp);
+        \draw[arr] (fcp) -- (spring);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{SecurityFilterChain Bean}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      \texttt{FilterChainProxy} holds one or more
+      \texttt{SecurityFilterChain} beans.
+      \begin{itemize}
+        \item Each chain matches a \textbf{URL pattern}
+        \item The first matching chain wins
+        \item Our app uses \textbf{one chain} for all
+              \texttt{/api/**} and actuator routes
+        \item Defined as a \texttt{@Bean} inside
+              \texttt{SecurityConfig}
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{block}{In SmartTourism}
+        \small
+        \texttt{SecurityConfig.securityFilterChain()}\\
+        returns a single\\
+        \texttt{SecurityFilterChain} bean\\
+        covering \texttt{/**}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Key Filters in Our Chain}
+  \begin{tabular}{ll}
+    \toprule
+    \textbf{Filter} & \textbf{Responsibility} \\
+    \midrule
+    \texttt{SecurityContextHolderFilter} & Loads/clears \texttt{SecurityContext} \\
+    \texttt{CorsFilter} & Applies CORS headers \\
+    \texttt{BearerTokenAuthenticationFilter} & Extracts \texttt{Authorization: Bearer} \\
+    \texttt{ExceptionTranslationFilter} & Maps exceptions to HTTP 401/403 \\
+    \texttt{AuthorizationFilter} & Checks access rules \\
+    \bottomrule
+  \end{tabular}
+  \vspace{6pt}
+  \begin{Important}{Order Matters}
+    Filters execute in a \textbf{fixed order}. Authentication
+    must complete before authorization. CORS must run before
+    authentication to handle preflight requests.
+  \end{Important}
+\end{frame}
+
+\begin{frame}{Filter Chain -- Visual Overview}
+  \centering
+  \begin{tikzpicture}[
+    filter/.style={
+      rectangle,draw=SesameBlue,
+      fill=SesameLightBlue!15,
+      rounded corners=3pt,
+      text width=2.6cm,align=center,
+      minimum height=0.7cm,
+      font=\tiny\bfseries
+    },
+    reject/.style={
+      rectangle,draw=SesameRed,
+      fill=SesameRed!10,
+      rounded corners=2pt,
+      text width=1.5cm,align=center,
+      font=\tiny
+    },
+    arr/.style={-Stealth,SesameBlue,thick},
+    arrr/.style={-Stealth,SesameRed,thick,dashed}
+  ]
+    \node[filter,fill=SesameNavy!20] (cors) {CorsFilter};
+    \node[filter,right=1cm of cors] (ctx)  {SecurityContext\\HolderFilter};
+    \node[filter,right=1cm of ctx]  (bearer) {BearerToken\\AuthFilter};
+    \node[filter,right=1cm of bearer] (exc) {Exception\\TranslationFilter};
+    \node[filter,right=1cm of exc]  (authz) {Authorization\\Filter};
+
+    \node[above=0.3cm of cors,font=\scriptsize] (req) {HTTP Request};
+    \node[right=0.9cm of authz,font=\scriptsize] (ctrl) {Controller};
+    \node[reject,below=0.5cm of bearer] (rej401) {401};
+    \node[reject,below=0.5cm of authz]  (rej403) {403};
+
+    \draw[arr] (req.south) -- (cors.north);
+    \draw[arr] (cors) -- (ctx);
+    \draw[arr] (ctx) -- (bearer);
+    \draw[arr] (bearer) -- (exc);
+    \draw[arr] (exc) -- (authz);
+    \draw[arr] (authz) -- (ctrl);
+    \draw[arrr] (bearer.south) -- (rej401.north);
+    \draw[arrr] (authz.south) -- (rej403.north);
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}{SecurityContext \& SecurityContextHolder}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      \texttt{SecurityContextHolder} stores the current
+      \texttt{SecurityContext} in a \textbf{ThreadLocal}:
+      \begin{itemize}
+        \item After successful JWT validation, the holder
+              contains an \texttt{Authentication} object
+        \item Controllers access it via
+              \texttt{@AuthenticationPrincipal Jwt jwt}
+        \item The holder is \textbf{cleared} at the end of
+              each request (STATELESS mode)
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{exampleblock}{Access in Controller}
+        \scriptsize
+        \texttt{@AuthenticationPrincipal Jwt jwt}\\[4pt]
+        gives you the validated token so you can read:\\
+        \texttt{jwt.getSubject()} \\
+        \texttt{jwt.getClaimAsString("preferred\_username")}
+      \end{exampleblock}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Authentication Object After JWT Validation}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      After \texttt{BearerTokenAuthenticationFilter} succeeds:
+      \begin{itemize}
+        \item \texttt{Authentication} is a
+              \texttt{JwtAuthenticationToken}
+        \item \texttt{getPrincipal()} returns the \texttt{Jwt} object
+        \item \texttt{getAuthorities()} returns
+              \texttt{ROLE\_TOURIST}, etc.
+        \item \texttt{getName()} returns
+              \texttt{preferred\_username} (from our converter)
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{block}{JwtAuthenticationToken}
+        \scriptsize
+        \texttt{principal: Jwt}\\
+        \quad \texttt{subject: "alice-keycloak-sub"}\\
+        \quad \texttt{claims: \{...\}}\\[2pt]
+        \texttt{authorities:}\\
+        \quad \texttt{ROLE\_TOURIST}\\
+        \quad \texttt{SCOPE\_profile}\\[2pt]
+        \texttt{name: "alice"}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Summary: Spring Security Architecture}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item \textbf{DelegatingFilterProxy} bridges
+              Servlet $\to$ Spring
+        \item \textbf{FilterChainProxy} routes to the
+              correct \texttt{SecurityFilterChain}
+        \item \textbf{BearerTokenAuthenticationFilter}
+              validates the JWT
+        \item \textbf{SecurityContextHolder} carries the
+              authenticated user throughout the request
+        \item \textbf{AuthorizationFilter} enforces
+              \texttt{authorizeHttpRequests()} rules
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{Remember}{Key Takeaway}
+        Authentication happens \textbf{before} the request
+        reaches your controller. By the time
+        \texttt{@PreAuthorize} runs, the
+        \texttt{SecurityContext} is already populated.
+      \end{Remember}
+    \end{column}
+  \end{columns}
+\end{frame}

@@ -1,0 +1,458 @@
+% ============================================================
+%  Chapter 5 -- Roles and Permissions (RBAC)
+%  Smart Tourism Platform ~ tn.sesame.smartTourism
+% ============================================================
+\chapter{Roles and Permissions}
+\label{ch:roles-permissions}
+
+\obj{By the end of this chapter you will be able to:
+\begin{itemize}
+  \item Explain the RBAC model implemented by the Smart Tourism platform.
+  \item Describe each of the five project roles and the domain operations they
+        authorise.
+  \item Read and reason about the \texttt{Role}, \texttt{Permission},
+        \texttt{UserRole}, and \texttt{RolePermission} entities.
+  \item Apply \texttt{@PreAuthorize} annotations to future
+        \texttt{/api/v1} controllers using the correct role and SpEL syntax.
+  \item Use the \texttt{ownershipGuard} SpEL bean to protect resource-specific
+        operations from Broken Object-Level Authorisation (BOLA) attacks.
+\end{itemize}}
+
+% ------------------------------------------------------------
+\section{Role-Based Access Control in Smart Tourism}
+\label{sec:rbac-overview}
+
+\concept{\textbf{Role-Based Access Control (RBAC)} assigns permissions to roles
+rather than to individual users.  Users are then assigned one or more roles.
+This decouples permission management from individual accounts and scales well
+in tourism platforms where thousands of tourists share the same booking
+permissions.}
+
+The Smart Tourism platform implements a \emph{two-tier} RBAC model:
+
+\begin{enumerate}
+  \item \textbf{Coarse-grained (HTTP layer):}  URL-pattern rules in
+        \texttt{SecurityConfig.authorizeHttpRequests} guard entire API surfaces.
+  \item \textbf{Fine-grained (method layer):}  \texttt{@PreAuthorize}
+        annotations on service or controller methods enforce precise access
+        rules, including resource ownership.
+\end{enumerate}
+
+% ------------------------------------------------------------
+\section{The Five Project Roles}
+\label{sec:five-roles}
+
+\begin{table}[H]
+  \centering
+  \caption{Smart Tourism role definitions}
+  \label{tab:roles}
+  \renewcommand{\arraystretch}{1.4}
+  \begin{tabular}{p{3.2cm}p{5.5cm}p{4.0cm}}
+    \hline
+    \textbf{Role}         & \textbf{Primary responsibilities}
+                          & \textbf{Hierarchy} \\
+    \hline
+    \texttt{ADMIN}        & Manage users, roles, system configuration,
+                            audit logs, all entities
+                          & Implies all human roles \\
+    \texttt{HOTEL\_MANAGER}  & Create/update accommodations, manage room
+                            offers and availability
+                          & Implies \texttt{TOURIST} \\
+    \texttt{TOURISM\_OPERATOR} & Create/update tour offers, manage attractions
+                            and restaurants
+                          & Implies \texttt{TOURIST} \\
+    \texttt{TOURIST}      & Browse destinations, search offers, create bookings,
+                            write reviews, manage own trips
+                          & Leaf node \\
+    \texttt{TOURISM\_AGENT} & AI agent service account; read destinations and
+                            offers to build recommendations
+                          & \textbf{Isolated --- no implied roles} \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\warnBox{%
+  \texttt{TOURISM\_AGENT} is intentionally excluded from the role hierarchy.
+  It is a \emph{machine identity} used by AI travel agents (see
+  \texttt{AITravelAgent} entity and Spring AI integration).  Allowing it to
+  inherit \texttt{TOURIST} would let an AI agent create real bookings and
+  payments under its own authority, bypassing human consent controls.}
+
+% ------------------------------------------------------------
+\section{The Role Hierarchy Diagram}
+\label{sec:hierarchy-diagram}
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[
+      node distance=1.0cm and 2.5cm,
+      role/.style={rectangle, draw, rounded corners, fill=blue!10,
+                   minimum width=3.0cm, minimum height=0.7cm, font=\small},
+      agent/.style={rectangle, draw, rounded corners, fill=red!10, dashed,
+                    minimum width=3.0cm, minimum height=0.7cm, font=\small},
+      arr/.style={->, thick, >=stealth}
+    ]
+    \node[role]  (admin) {ADMIN};
+    \node[role, below left=1.0cm and 1.5cm of admin]  (hm) {HOTEL\_MANAGER};
+    \node[role, below right=1.0cm and 1.5cm of admin] (to) {TOURISM\_OPERATOR};
+    \node[role, below=1.8cm of admin] (tourist) {TOURIST};
+    \node[agent, right=3.0cm of admin] (ta) {TOURISM\_AGENT};
+
+    \draw[arr] (admin)  -- node[left,  font=\scriptsize]{implies} (hm);
+    \draw[arr] (admin)  -- node[right, font=\scriptsize]{implies} (to);
+    \draw[arr] (hm)     -- (tourist);
+    \draw[arr] (to)     -- (tourist);
+
+    % Isolation marker
+    \draw[thick, red, dashed] (ta.south west) -- (ta.north east);
+    \node[font=\scriptsize, red, below=0.1cm of ta] {isolated};
+  \end{tikzpicture}
+  \caption{Smart Tourism role hierarchy.  \texttt{TOURISM\_AGENT} stands apart
+           and inherits nothing.}
+  \label{fig:role-hierarchy}
+\end{figure}
+
+% ------------------------------------------------------------
+\section{The RBAC Entities}
+\label{sec:rbac-entities}
+
+\subsection{Role Entity}
+\label{sec:role-entity}
+
+\location{File: \texttt{src/main/java/tn/sesame/smartTourism/Entities/Role.java}}
+
+\begin{lstlisting}[style=javastyle, caption={Role entity}]
+@Entity
+@Table(name = "roles",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "unique_role_name", columnNames = {"name"})
+        })
+public class Role {
+
+    @Id @GeneratedValue(strategy = GenerationType.UUID)
+    UUID id;
+
+    @NotBlank
+    @Column(nullable = false)
+    String name;        // e.g. "ADMIN", "TOURIST"
+
+    String description;
+
+    @OneToMany(mappedBy = "role", cascade = CascadeType.ALL, orphanRemoval = true)
+    List<UserRole> userRoles = new ArrayList<>();
+
+    @OneToMany(mappedBy = "role", cascade = CascadeType.ALL, orphanRemoval = true)
+    List<RolePermission> rolePermissions = new ArrayList<>();
+}
+\end{lstlisting}
+
+\subsection{Permission Entity}
+\label{sec:permission-entity}
+
+\location{File: \texttt{src/main/java/tn/sesame/smartTourism/Entities/Permission.java}}
+
+\begin{lstlisting}[style=javastyle, caption={Permission entity}]
+@Entity
+@Table(name = "permissions",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "unique_resource_action",
+                                  columnNames = {"resource", "action"})
+        })
+public class Permission {
+
+    @Id @GeneratedValue(strategy = GenerationType.UUID)
+    UUID id;
+
+    @NotBlank @Column(nullable = false)
+    String resource;   // e.g. "accommodation", "booking", "review"
+
+    @NotBlank @Column(nullable = false)
+    String action;     // e.g. "read", "write", "delete"
+
+    @OneToMany(mappedBy = "permission", cascade = CascadeType.ALL, orphanRemoval = true)
+    List<RolePermission> rolePermissions = new ArrayList<>();
+}
+\end{lstlisting}
+
+The \texttt{(resource, action)} composite unique constraint implements the
+\emph{permission-name} pattern common in RBAC frameworks:
+\texttt{accommodation:write}, \texttt{booking:read}, etc.
+
+\subsection{UserRole and RolePermission Join Entities}
+
+\begin{lstlisting}[style=javastyle, caption={UserRole join entity (audit-ready)}]
+@Entity @Table(name = "user_roles")
+public class UserRole {
+
+    @Id @GeneratedValue(strategy = GenerationType.UUID)
+    UUID id;
+
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+    LocalDateTime assignedAt;    // Automatic audit timestamp via @PrePersist
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "user_id", nullable = false)
+    User user;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "role_id", nullable = false)
+    Role role;
+
+    @PrePersist
+    protected void onAssign() {
+        if (this.assignedAt == null) this.assignedAt = LocalDateTime.now();
+    }
+}
+\end{lstlisting}
+
+\conceptBox{%
+  The \texttt{assignedAt} timestamp on \texttt{UserRole} provides an
+  \textbf{immutable audit trail}: you can tell exactly when a user was promoted
+  to \texttt{HOTEL\_MANAGER}.  The \texttt{RolePermission} entity follows the
+  same pattern, enabling tracking of when a permission was added to a role.}
+
+% ------------------------------------------------------------
+\section{Permission Matrix}
+\label{sec:permission-matrix}
+
+Table~\ref{tab:permission-matrix} maps the project's key domain resources to
+permitted actions per role.
+
+\begin{table}[H]
+  \centering
+  \caption{Permission matrix (R=read, W=write/update, D=delete, C=create)}
+  \label{tab:permission-matrix}
+  \small
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabular}{lcccccc}
+    \hline
+    \textbf{Resource}    & \textbf{ADMIN} & \textbf{H\_MGR} & \textbf{T\_OPER}
+                         & \textbf{TOURIST} & \textbf{T\_AGENT} \\
+    \hline
+    destinations         & RWCD & R    & RWCD & R    & R  \\
+    accommodations       & RWCD & RWCD & R    & R    & R  \\
+    room-offers          & RWCD & RWCD & --   & R    & R  \\
+    tour-offers          & RWCD & R    & RWCD & R    & R  \\
+    bookings             & RWCD & R    & R    & RC   & -- \\
+    reviews              & RWCD & R    & R    & RWCD & -- \\
+    trips/itineraries    & RWCD & --   & --   & RWCD & R  \\
+    users (all)          & RWCD & --   & --   & --   & -- \\
+    \hline
+  \end{tabular}
+  \caption*{H\_MGR = HOTEL\_MANAGER, T\_OPER = TOURISM\_OPERATOR,
+            T\_AGENT = TOURISM\_AGENT.  \texttt{ADMIN} implied rows via hierarchy
+            not shown separately.}
+\end{table}
+
+% ------------------------------------------------------------
+\section{\texttt{@PreAuthorize} Examples for Future Controllers}
+\label{sec:preauthorize}
+
+\concept{\texttt{@PreAuthorize} accepts a SpEL (Spring Expression Language)
+expression that is evaluated before the method body runs.  If the expression
+returns \texttt{false}, Spring throws \texttt{AccessDeniedException} and the
+caller receives HTTP~403.}
+
+\subsection{Role-Based Authorisation}
+
+\begin{lstlisting}[style=javastyle,
+  caption={@PreAuthorize -- role-based examples for /api/v1 controllers}]
+// ----- DestinationController -----
+
+// TOURIST and TOURISM_AGENT may browse
+@GetMapping("/{id}")
+@PreAuthorize("hasAnyRole('TOURIST', 'TOURISM_AGENT')")
+public ResponseEntity<DestinationResponse> getDestination(@PathVariable UUID id) { ... }
+
+// Only ADMIN or TOURISM_OPERATOR may create
+@PostMapping
+@PreAuthorize("hasAnyRole('ADMIN', 'TOURISM_OPERATOR')")
+public ResponseEntity<DestinationResponse> createDestination(
+        @Valid @RequestBody DestinationRequest request) { ... }
+
+// ----- AccommodationController -----
+
+// HOTEL_MANAGER (and ADMIN via hierarchy) may update
+@PutMapping("/{id}")
+@PreAuthorize("hasRole('HOTEL_MANAGER')")
+public ResponseEntity<AccommodationResponse> updateAccommodation(
+        @PathVariable UUID id,
+        @Valid @RequestBody AccommodationRequest request) { ... }
+
+// ----- BookingController -----
+
+// Only TOURIST role (not TOURISM_AGENT) may create a booking
+@PostMapping
+@PreAuthorize("hasRole('TOURIST')")
+public ResponseEntity<BookingResponse> createBooking(
+        @Valid @RequestBody BookingRequest request,
+        @AuthenticationPrincipal Jwt jwt) { ... }
+
+// ----- ReviewController -----
+
+// A tourist may only delete their own review
+@DeleteMapping("/{reviewId}")
+@PreAuthorize("hasRole('TOURIST') and "
+        + "@ownershipGuard.ownsReview(#reviewId, authentication)")
+public ResponseEntity<Void> deleteReview(@PathVariable UUID reviewId) { ... }
+\end{lstlisting}
+
+\tipBox{%
+  When \texttt{@PreAuthorize} contains a custom SpEL bean reference
+  (\texttt{@ownershipGuard.ownsReview(...)}), the expression is evaluated
+  \emph{after} the role check short-circuits.  Placing the cheap role check
+  first avoids a database query for callers who do not have the right role at
+  all.}
+
+\subsection{The \texttt{\#paramName} SpEL Trick}
+
+SpEL can reference method parameters by name using \texttt{\#paramName}.  For
+this to work in compiled bytecode (without debug information), you must either:
+
+\begin{itemize}
+  \item Use Java~8+ with \texttt{-parameters} compiler flag, or
+  \item Annotate the parameter with \texttt{@Param("reviewId")} from Spring
+        Data, or
+  \item Use the \texttt{maven-compiler-plugin} with
+        \texttt{<compilerArgs><arg>-parameters</arg></compilerArgs>}.
+\end{itemize}
+
+\begin{lstlisting}[style=xmlstyle, caption={Enable -parameters in pom.xml}]
+<plugin>
+  <groupId>org.apache.maven.plugins</groupId>
+  <artifactId>maven-compiler-plugin</artifactId>
+  <configuration>
+    <compilerArgs>
+      <arg>-parameters</arg>
+    </compilerArgs>
+  </configuration>
+</plugin>
+\end{lstlisting}
+
+% ------------------------------------------------------------
+\section{The OwnershipGuardService}
+\label{sec:ownership-guard}
+
+\location{File:
+\texttt{src/main/java/tn/sesame/smartTourism/security/OwnershipGuardService.java}}
+
+\concept{\textbf{Broken Object-Level Authorisation (BOLA / IDOR)} is OWASP API
+Security Top~1.  It occurs when an API endpoint accepts a resource ID and
+returns or modifies the resource without verifying that the caller owns it.  For
+example: a hotel manager from Hotel~A calling
+\texttt{PUT /api/v1/hotels/\{hotelB-id\}} to overwrite a competitor's data.}
+
+The \texttt{OwnershipGuardService} is registered as a Spring bean named
+\texttt{"ownershipGuard"} and provides methods that can be called from SpEL
+in \texttt{@PreAuthorize} expressions.
+
+\lstinputlisting[style=javastyle, caption={OwnershipGuardService -- full source}, label={lst:ownership-guard}]{listings/OwnershipGuardService.java}
+
+\subsection{Using OwnershipGuard in SpEL}
+\label{sec:ownership-spel}
+
+\begin{lstlisting}[style=javastyle,
+  caption={Controller endpoints protected by ownership SpEL}]
+// --- TripController ---
+
+// Only the trip's owner may update it
+@PutMapping("/{tripId}")
+@PreAuthorize("hasRole('TOURIST') and @ownershipGuard.ownsTrip(#tripId, authentication)")
+public ResponseEntity<TripResponse> updateTrip(
+        @PathVariable UUID tripId,
+        @Valid @RequestBody TripRequest request) { ... }
+
+// --- BookingController ---
+
+// Tourist may cancel only their own booking
+@DeleteMapping("/{bookingId}")
+@PreAuthorize("hasRole('TOURIST') and "
+        + "@ownershipGuard.ownsBooking(#bookingId, authentication)")
+public ResponseEntity<Void> cancelBooking(@PathVariable UUID bookingId) { ... }
+
+// --- AccommodationController ---
+
+// Hotel manager may update only their own hotel
+@PutMapping("/{id}")
+@PreAuthorize("hasRole('HOTEL_MANAGER') and "
+        + "@ownershipGuard.canModifyAccommodation(#id, authentication)")
+public ResponseEntity<AccommodationResponse> updateAccommodation(
+        @PathVariable UUID id,
+        @Valid @RequestBody AccommodationRequest request) { ... }
+\end{lstlisting}
+
+\exampleBox{%
+  \textbf{BOLA attack scenario and the guard:}
+  Hotel manager Alice (sub=\texttt{abc-123}, \texttt{managed\_hotel\_id=uuid-A})
+  calls \texttt{PUT /api/v1/hotels/uuid-B} trying to overwrite hotel~B.\\
+  \texttt{canModifyAccommodation(uuid-B, aliceAuth)} runs:
+  \begin{itemize}
+    \item \texttt{callerSub ("abc-123") == acc.getManagerSub() ("xyz-999")}
+          $\rightarrow$ \texttt{false}
+    \item \texttt{"uuid-B" == managedHotelId ("uuid-A")} $\rightarrow$ \texttt{false}
+  \end{itemize}
+  Result: \texttt{false} $\rightarrow$ \texttt{AccessDeniedException} $\rightarrow$ HTTP~403.
+  The existing test \texttt{ownershipGuardBlocksUnauthorizedHotelManagerBola}
+  verifies this exact scenario.}
+
+% ------------------------------------------------------------
+\section{Testing RBAC Scenarios}
+\label{sec:rbac-testing}
+
+\testing{Add the following test cases to verify the role hierarchy and ownership
+guard behaviour end-to-end.}
+
+\begin{lstlisting}[style=javastyle, caption={Additional RBAC tests (add to SecurityConfigurationTests)}]
+@Test
+void touristCannotCallAdminEndpoint() throws Exception {
+    // Use Spring Security's @WithMockJwt or MockMvc + JwtRequestPostProcessor
+    mockMvc.perform(get("/api/v1/admin/users")
+            .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_TOURIST"))))
+            .andExpect(status().isForbidden());
+}
+
+@Test
+void adminPassesTouristCheckViaHierarchy() {
+    // ADMIN implies TOURIST via the hierarchy
+    Collection<? extends GrantedAuthority> adminAuthorities =
+            roleHierarchy.getReachableGrantedAuthorities(
+                    List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
+
+    assertThat(adminAuthorities.stream()
+            .map(GrantedAuthority::getAuthority)
+            .collect(Collectors.toSet()))
+            .contains("ROLE_TOURIST");
+}
+
+@Test
+void tourismAgentCannotCreateBooking() throws Exception {
+    mockMvc.perform(post("/api/v1/bookings")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{}")
+            .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_TOURISM_AGENT"))))
+            .andExpect(status().isForbidden());
+}
+\end{lstlisting}
+
+% ------------------------------------------------------------
+\section{Summary}
+\label{sec:ch05-summary}
+
+\begin{itemize}
+  \item The Smart Tourism RBAC model has five roles arranged in a hierarchy
+        where \texttt{ADMIN} implies \texttt{HOTEL\_MANAGER} and
+        \texttt{TOURISM\_OPERATOR}, both of which imply \texttt{TOURIST}.
+  \item \texttt{TOURISM\_AGENT} is deliberately isolated to prevent AI agents
+        from acquiring human privileges.
+  \item \texttt{Role}, \texttt{Permission}, \texttt{UserRole}, and
+        \texttt{RolePermission} entities implement a full RBAC schema in
+        PostgreSQL.
+  \item \texttt{@PreAuthorize} with SpEL provides fine-grained, declarative
+        access control at the method level.
+  \item \texttt{ownershipGuard} SpEL bean defends against BOLA/IDOR attacks by
+        verifying resource ownership against JWT claims and database records.
+\end{itemize}
+
+The next chapter descends to the filter level, examining how filters work and
+how to add a custom filter for cross-cutting concerns such as correlation IDs
+and audit logging.

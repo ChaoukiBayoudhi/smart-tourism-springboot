@@ -41,3 +41,24 @@ application-local.properties
 *.jks
 *.key
 *.pem
+
+### IDE / local build copies ###
+bin/
+
+### LaTeX build auxiliaries ###
+*.aux
+*.log
+*.out
+*.toc
+*.lof
+*.lot
+*.fls
+*.fdb_latexmk
+*.bbl
+*.blg
+*.run.xml
+*-blx.bib
+*.nav
+*.snm
+*.vrb
+*.synctex.gz

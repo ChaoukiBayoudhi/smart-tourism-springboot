@@ -1,0 +1,249 @@
+% ============================================================
+%  preamble.tex  --  SESAME Smart Tourism Security Course
+%  Included by main.tex and student_lab.tex after \documentclass
+% ============================================================
+
+%% ── Encoding & Fonts ────────────────────────────────────────
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+
+%% ── Color Palette (SESAME Navy / Blue) ───────────────────────
+\usepackage{xcolor}
+\definecolor{SesameNavy}{RGB}{0,47,108}
+\definecolor{SesameBlue}{RGB}{0,102,179}
+\definecolor{SesameLightBlue}{RGB}{0,169,224}
+\definecolor{SesameGreen}{RGB}{0,153,76}
+\definecolor{SesameOrange}{RGB}{230,126,34}
+\definecolor{SesameRed}{RGB}{192,57,43}
+\definecolor{SesamePurple}{RGB}{142,68,173}
+\definecolor{SesameGray}{RGB}{127,140,141}
+\definecolor{CodeBG}{RGB}{248,248,248}
+\definecolor{ForbiddenRed}{RGB}{160,0,0}
+\definecolor{WarnYellow}{RGB}{255,193,7}
+
+%% ── Beamer Theme ─────────────────────────────────────────────
+\usetheme{Madrid}
+\usecolortheme[named=SesameNavy]{structure}
+
+\setbeamercolor{title}{bg=SesameNavy,fg=white}
+\setbeamercolor{subtitle}{fg=SesameLightBlue}
+\setbeamercolor{frametitle}{bg=SesameNavy,fg=white}
+\setbeamercolor{frametitle right}{bg=SesameBlue}
+\setbeamercolor{palette primary}{bg=SesameNavy,fg=white}
+\setbeamercolor{palette secondary}{bg=SesameBlue,fg=white}
+\setbeamercolor{palette tertiary}{bg=SesameLightBlue,fg=white}
+\setbeamercolor{palette quaternary}{bg=SesameNavy,fg=white}
+\setbeamercolor{block title}{bg=SesameBlue,fg=white}
+\setbeamercolor{block body}{bg=SesameBlue!8,fg=black}
+\setbeamercolor{block title alerted}{bg=SesameRed,fg=white}
+\setbeamercolor{block body alerted}{bg=SesameRed!8,fg=black}
+\setbeamercolor{block title example}{bg=SesameGreen!70!black,fg=white}
+\setbeamercolor{block body example}{bg=SesameGreen!8,fg=black}
+\setbeamercolor{alerted text}{fg=SesameRed}
+\setbeamercolor{example text}{fg=SesameGreen!60!black}
+\setbeamercolor{section in toc}{fg=SesameNavy}
+\setbeamercolor{subsection in toc}{fg=SesameBlue}
+
+\setbeamerfont{title}{size=\Large,series=\bfseries}
+\setbeamerfont{subtitle}{size=\normalsize,series=\normalfont}
+\setbeamerfont{frametitle}{size=\normalsize,series=\bfseries}
+\setbeamerfont{block title}{size=\small,series=\bfseries}
+
+%% ── Navigation ───────────────────────────────────────────────
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize item}{\color{SesameBlue}\textbullet}
+\setbeamertemplate{itemize subitem}{\color{SesameLightBlue}$\circ$}
+\setbeamertemplate{enumerate item}{\color{SesameBlue}\insertenumlabel.}
+
+%% ── Custom Footline ──────────────────────────────────────────
+\setbeamertemplate{footline}{%
+  \leavevmode%
+  \hbox{%
+    \begin{beamercolorbox}[wd=.35\paperwidth,ht=2.25ex,dp=1ex,left,
+                           leftskip=2ex]{palette primary}%
+      \usebeamerfont{author in head/foot}\insertshortauthor
+    \end{beamercolorbox}%
+    \begin{beamercolorbox}[wd=.45\paperwidth,ht=2.25ex,dp=1ex,
+                           center]{palette secondary}%
+      \usebeamerfont{title in head/foot}\insertshorttitle
+    \end{beamercolorbox}%
+    \begin{beamercolorbox}[wd=.20\paperwidth,ht=2.25ex,dp=1ex,
+                           right,rightskip=2ex]{palette primary}%
+      \usebeamerfont{date in head/foot}%
+      \insertframenumber{}/\inserttotalframenumber
+    \end{beamercolorbox}%
+  }%
+}
+
+%% ── General Packages ─────────────────────────────────────────
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage{microtype}
+\usepackage{multirow}
+\usepackage{array}
+
+%% ── TikZ ─────────────────────────────────────────────────────
+\usepackage{tikz}
+\usetikzlibrary{
+  arrows.meta,
+  positioning,
+  shapes.geometric,
+  shapes.misc,
+  fit,
+  backgrounds,
+  calc,
+  decorations.pathreplacing,
+  decorations.markings
+}
+
+%% ── Listings (Java / YAML / JSON) ────────────────────────────
+\usepackage{listings}
+
+\lstdefinestyle{JavaStyle}{%
+  language=Java,
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{SesameBlue}\bfseries,
+  commentstyle=\color{SesameGray}\itshape,
+  stringstyle=\color{SesameGreen!70!black},
+  numberstyle=\tiny\color{SesameGray},
+  numbers=left,
+  numbersep=4pt,
+  backgroundcolor=\color{CodeBG},
+  frame=single,
+  rulecolor=\color{SesameBlue!40},
+  breaklines=true,
+  breakatwhitespace=false,
+  tabsize=2,
+  showstringspaces=false,
+  captionpos=b,
+  xleftmargin=12pt,
+  xrightmargin=4pt,
+  morekeywords={UUID,List,Map,Set,Collection,Optional,
+                PreAuthorize,PostAuthorize,
+                GetMapping,PostMapping,PutMapping,DeleteMapping,
+                RequestMapping,RestController,RequiredArgsConstructor,
+                Service,Component,Configuration,Bean,Value,
+                EnableWebSecurity,EnableMethodSecurity,
+                AuthenticationPrincipal,PathVariable,RequestBody,
+                ResponseEntity,HttpStatus,HttpMethod,
+                Transactional,Test,SpringBootTest,
+                AutoConfigureMockMvc,BeforeEach,MockMvc,Autowired,
+                JwtDecoder,NimbusJwtDecoder,Jwt,
+                SecurityFilterChain,HttpSecurity,SessionCreationPolicy}%
+}
+
+\lstdefinestyle{YamlStyle}{%
+  language=,
+  basicstyle=\ttfamily\scriptsize,
+  commentstyle=\color{SesameGray}\itshape,
+  stringstyle=\color{SesameGreen!70!black},
+  morestring=[b]",
+  morestring=[b]',
+  morecomment=[l]{\#},
+  backgroundcolor=\color{CodeBG},
+  frame=single,
+  rulecolor=\color{SesameBlue!40},
+  breaklines=true,
+  tabsize=2,
+  showstringspaces=false,
+  xleftmargin=12pt
+}
+
+\lstdefinestyle{JsonStyle}{%
+  language=,
+  basicstyle=\ttfamily\scriptsize,
+  stringstyle=\color{SesameGreen!70!black},
+  morestring=[b]",
+  backgroundcolor=\color{CodeBG},
+  frame=single,
+  rulecolor=\color{SesameBlue!40},
+  breaklines=true,
+  tabsize=2,
+  showstringspaces=false,
+  xleftmargin=12pt
+}
+
+\lstset{style=JavaStyle}
+
+%% ── tcolorbox ────────────────────────────────────────────────
+\usepackage{tcolorbox}
+\tcbuselibrary{skins}
+
+%% Key Concept box (navy)
+\newtcolorbox{KeyConcept}[1]{%
+  colback=SesameNavy!5,
+  colframe=SesameNavy!80,
+  coltitle=white,
+  title={\small\bfseries Key Concept: #1},
+  boxrule=0.6pt,
+  arc=2pt,
+  top=2pt,bottom=2pt,left=4pt,right=4pt
+}
+
+%% Important box (orange)
+\newtcolorbox{Important}[1]{%
+  colback=SesameOrange!8,
+  colframe=SesameOrange,
+  coltitle=white,
+  title={\small\bfseries Important: #1},
+  boxrule=0.6pt,
+  arc=2pt,
+  top=2pt,bottom=2pt,left=4pt,right=4pt
+}
+
+%% Practical Example box (green)
+\newtcolorbox{PracticalExample}[1]{%
+  colback=SesameGreen!6,
+  colframe=SesameGreen!60!black,
+  coltitle=white,
+  title={\small\bfseries Practical Example: #1},
+  boxrule=0.6pt,
+  arc=2pt,
+  top=2pt,bottom=2pt,left=4pt,right=4pt
+}
+
+%% Common Mistake box (red)
+\newtcolorbox{CommonMistake}[1]{%
+  colback=SesameRed!6,
+  colframe=SesameRed,
+  coltitle=white,
+  title={\small\bfseries Common Mistake: #1},
+  boxrule=0.6pt,
+  arc=2pt,
+  top=2pt,bottom=2pt,left=4pt,right=4pt
+}
+
+%% Security Warning box (deep red, bold border)
+\newtcolorbox{SecurityWarning}[1]{%
+  colback=ForbiddenRed!8,
+  colframe=ForbiddenRed,
+  coltitle=white,
+  title={\small\bfseries [!] Security Warning: #1},
+  boxrule=1pt,
+  arc=2pt,
+  top=2pt,bottom=2pt,left=4pt,right=4pt
+}
+
+%% Remember box (purple)
+\newtcolorbox{Remember}[1]{%
+  colback=SesamePurple!6,
+  colframe=SesamePurple!70,
+  coltitle=white,
+  title={\small\bfseries Remember: #1},
+  boxrule=0.6pt,
+  arc=2pt,
+  top=2pt,bottom=2pt,left=4pt,right=4pt
+}
+
+%% Let's Practice box (light blue)
+\newtcolorbox{LetsPractice}[1]{%
+  colback=SesameLightBlue!10,
+  colframe=SesameLightBlue!60!black,
+  coltitle=white,
+  title={\small\bfseries Let's Practice: #1},
+  boxrule=0.6pt,
+  arc=2pt,
+  top=2pt,bottom=2pt,left=4pt,right=4pt
+}

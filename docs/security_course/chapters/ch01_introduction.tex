@@ -1,0 +1,205 @@
+%% ============================================================
+%% Chapter 1: Introduction & Security Overview
+%% ============================================================
+\section{Introduction \& Security Overview}
+
+\begin{frame}{About This Course}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      \textbf{What you will learn:}
+      \begin{itemize}
+        \item Spring Security architecture from filters to method level
+        \item JWT validation with \texttt{NimbusJwtDecoder}
+        \item Keycloak 26 as an external Authorization Server
+        \item Fine-grained ownership-based authorization
+        \item CORS, CSRF, and stateless session strategies
+        \item Exception handling with RFC 9457 ProblemDetail
+        \item Writing security tests with MockMvc
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{block}{Project}
+        \textbf{Smart Tourism API}\\[4pt]
+        \texttt{tn.sesame.smartTourism}\\
+        Spring Boot \textbf{4.1.2}\\
+        Java \textbf{25}\\
+        Keycloak \textbf{26}\\
+        PostgreSQL
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The Smart Tourism Platform}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{Domain entities:}
+      \begin{itemize}
+        \item \texttt{Destination} -- tourist destinations (Tunisia, etc.)
+        \item \texttt{Accommodation} -- hotels with \texttt{managerSub}
+        \item \texttt{Booking} -- reservations by tourists
+        \item \texttt{User} -- linked via \texttt{keycloakSub}
+        \item Trips, Reviews, Restaurants
+      \end{itemize}
+      \vspace{6pt}
+      \textbf{Core controllers:}
+      \begin{itemize}
+        \item \texttt{DestinationController} (\texttt{/api/v1/destinations})
+        \item \texttt{AccommodationController} (\texttt{/api/v1/hotels})
+        \item \texttt{BookingController} (\texttt{/api/v1/bookings})
+        \item \texttt{UserController}, \texttt{AdminController}
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \begin{alertblock}{Security-Sensitive Operations}
+        \begin{itemize}
+          \item Create / update hotels
+          \item Book trips and accommodations
+          \item Admin approvals
+          \item View booking details (privacy)
+        \end{itemize}
+      \end{alertblock}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{OWASP API Security Top 10 Relevance}
+  \begin{columns}
+    \begin{column}{0.48\textwidth}
+      \textbf{Threats we address:}
+      \begin{itemize}
+        \item \alert{API1} -- Broken Object Level Authorization\\
+              $\to$ \texttt{OwnershipGuardService}
+        \item \alert{API2} -- Broken Authentication\\
+              $\to$ Keycloak + NimbusJwtDecoder
+        \item \alert{API5} -- Broken Function Level Authorization\\
+              $\to$ \texttt{@PreAuthorize} + URL rules
+        \item \alert{API7} -- Server-Side Request Forgery\\
+              $\to$ CORS + allowed-origins config
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{KeyConcept}{BOLA}
+        BOLA (Broken Object Level Authorization) is the \#1 API
+        vulnerability. A hotel manager must \textbf{not} modify
+        another manager's hotel. We enforce this via
+        \texttt{OwnershipGuardService}.
+      \end{KeyConcept}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Our Security Arsenal}
+  \begin{columns}
+    \begin{column}{0.48\textwidth}
+      \textbf{Dependencies:}
+      \begin{itemize}
+        \item \texttt{spring-boot-starter-security}
+        \item \texttt{spring-boot-starter-security-oauth2-resource-server}
+        \item Nimbus JOSE+JWT (auto-included)
+        \item \texttt{spring-boot-starter-validation}
+        \item \texttt{spring-boot-starter-actuator}
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Security classes:}
+      \begin{itemize}
+        \item \texttt{SecurityConfig}
+        \item \texttt{KeycloakJwtAuthenticationConverter}
+        \item \texttt{OwnershipGuardService}
+        \item \texttt{CorsConfig}
+        \item \texttt{GlobalExceptionHandler}
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \vspace{6pt}
+  \begin{Remember}{External Authorization Server}
+    Spring Boot does \textbf{not} issue tokens. It only validates
+    tokens issued by \textbf{Keycloak 26}. This is the
+    \textit{Resource Server} pattern.
+  \end{Remember}
+\end{frame}
+
+\begin{frame}{The Five Roles}
+  \centering
+  \begin{tabular}{lll}
+    \toprule
+    \textbf{Role} & \textbf{Type} & \textbf{Typical Use} \\
+    \midrule
+    \texttt{ADMIN} & Human & Full control, operator approvals \\
+    \texttt{HOTEL\_MANAGER} & Human & Manage own hotel listings \\
+    \texttt{TOURISM\_OPERATOR} & Human & Manage destinations \\
+    \texttt{TOURIST} & Human & Browse, book, review \\
+    \texttt{TOURISM\_AGENT} & \alert{AI/Service} & Read-only, isolated \\
+    \bottomrule
+  \end{tabular}
+  \vspace{8pt}
+
+  \begin{SecurityWarning}{AI Agent Isolation}
+    \texttt{TOURISM\_AGENT} is intentionally \textbf{excluded}
+    from the role hierarchy so AI agents \textbf{never inherit}
+    human booking or management privileges.
+  \end{SecurityWarning}
+\end{frame}
+
+\begin{frame}{Security Architecture Layers}
+  \begin{columns}
+    \begin{column}{0.5\textwidth}
+      \textbf{Layer 1 -- Network/CORS}\\
+      \quad Restrict origins via \texttt{CorsConfig}\\[6pt]
+      \textbf{Layer 2 -- Token Validation}\\
+      \quad \texttt{NimbusJwtDecoder} + iss/aud validators\\[6pt]
+      \textbf{Layer 3 -- URL Authorization}\\
+      \quad \texttt{authorizeHttpRequests()} in \texttt{SecurityConfig}\\[6pt]
+      \textbf{Layer 4 -- Method Authorization}\\
+      \quad \texttt{@PreAuthorize} on controller methods\\[6pt]
+      \textbf{Layer 5 -- Ownership Check}\\
+      \quad \texttt{@ownershipGuard.canModify...} SpEL
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \begin{block}{Why Multiple Layers?}
+        Each layer catches what the previous one misses.
+        URL rules protect routes; method security
+        protects operations; ownership guards protect
+        specific resource instances.
+      \end{block}
+      \vspace{6pt}
+      \begin{exampleblock}{Design Principle}
+        \textit{Defense in Depth}: never rely on a single
+        security control.
+      \end{exampleblock}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Course Roadmap}
+  \begin{columns}
+    \begin{column}{0.48\textwidth}
+      \begin{enumerate}
+        \item \textbf{Introduction} \checkmark
+        \item Spring Security Architecture
+        \item JWT \& OAuth2
+        \item Keycloak Integration
+        \item SecurityConfig Deep Dive
+        \item Method-Level Security
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{enumerate}
+        \setcounter{enumi}{6}
+        \item Ownership Guard \& BOLA
+        \item CORS \& CSRF
+        \item Exception Handling
+        \item Role Hierarchy
+        \item Security Testing
+      \end{enumerate}
+    \end{column}
+  \end{columns}
+  \vspace{8pt}
+  \begin{LetsPractice}{Student Lab}
+    After the course, the \textbf{Student Lab} has 3 mandatory
+    labs and 2 advanced labs. All labs connect to a real
+    Keycloak instance -- local token minting is
+    \alert{forbidden}.
+  \end{LetsPractice}
+\end{frame}

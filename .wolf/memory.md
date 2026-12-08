@@ -1,0 +1,8 @@
+# Memory
+
+| Time | Description | file(s) | outcome | ~tokens |
+|------|-------------|---------|---------|---------|
+| earlier | Secured Smart Tourism API + Beamer course/lab | `smartTourism/`, `docs/security_course/` | API tests 12/12; PDFs 104+19 | ~80k |
+| 09:12 | Tutorial PDF compile via bibtex backend | `docs/security_tutorial/preamble.tex`, `main.pdf` | 98 pages, 892KB | ~25k |
+| 09:18 | Visual page inspection (cover/TOC/ch2/ch6/ch9/bib) | `/tmp/sec_tutorial_pages/*.png` | Clean; blank p.2 = verso | ~8k |
+| 09:20 | VALIDATION_REPORT + OpenWolf init | `VALIDATION_REPORT.md`, `.wolf/*` | Deliverables complete | ~6k |

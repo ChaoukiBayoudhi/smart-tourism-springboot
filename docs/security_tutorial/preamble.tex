@@ -1,0 +1,248 @@
+% ============================================================================
+% Smart Tourism — Spring Boot Security Complete Guide
+% Preamble (shared packages, colors, environments)
+% ============================================================================
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.0cm, top=2.3cm, bottom=2.2cm, headheight=14pt]{geometry}
+\usepackage{parskip}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{listings}
+\usepackage[most]{tcolorbox}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{amsmath,amssymb}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, backgrounds, calc, chains}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{csquotes}
+% bibtex backend: system biber binary currently fails on this host (lipo extract).
+\usepackage[backend=bibtex,style=numeric,sorting=none]{biblatex}
+\addbibresource{references.bib}
+
+% ----------------------------------------------------------------------------
+% SESAME academic color palette (aligned with existing course guides)
+% ----------------------------------------------------------------------------
+\definecolor{sesameNavy}{HTML}{1B365D}
+\definecolor{sesameBlue}{HTML}{2B6CB0}
+\definecolor{sesameSlate}{HTML}{334155}
+\definecolor{sesameLight}{HTML}{EEF5FC}
+\definecolor{sesameTint}{HTML}{F7FAFC}
+\definecolor{sesameBorder}{HTML}{CBD5E1}
+\definecolor{sesameAmber}{HTML}{B7791F}
+\definecolor{sesameAmberBg}{HTML}{FEF9E7}
+\definecolor{sesameCrimson}{HTML}{9B2C2C}
+\definecolor{sesameCrimsonBg}{HTML}{FFF5F5}
+\definecolor{sesameTeal}{HTML}{0F766E}
+\definecolor{sesameTealBg}{HTML}{F0FDFA}
+\definecolor{codegreen}{rgb}{0.0,0.48,0.18}
+\definecolor{codegray}{rgb}{0.45,0.48,0.52}
+\definecolor{codepurple}{rgb}{0.48,0.10,0.68}
+\definecolor{backcolour}{HTML}{F8FAFC}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=sesameNavy,
+    citecolor=sesameBlue,
+    urlcolor=sesameBlue,
+    pdftitle={Spring Boot Security Complete Guide --- Smart Tourism},
+    pdfauthor={Chaouki Bayoudhi -- SESAME University}
+}
+
+\captionsetup{
+    font=small,
+    labelfont={bf,color=sesameNavy},
+    textfont={color=sesameSlate},
+    skip=6pt
+}
+
+\titleformat{\chapter}[display]
+  {\normalfont\huge\bfseries\color{sesameNavy}}
+  {\chaptertitlename\ \thechapter}{14pt}{\Huge}
+\titleformat{\section}
+  {\normalfont\Large\bfseries\color{sesameNavy}}
+  {\colorbox{sesameNavy}{\color{white}\makebox[1.8em]{\thesection}}}{0.6em}{}
+  [\vspace{0.15em}{\color{sesameBorder}\titlerule[0.8pt]}]
+\titleformat{\subsection}
+  {\normalfont\large\bfseries\color{sesameBlue}}
+  {\thesubsection}{0.5em}{}
+\titleformat{\subsubsection}
+  {\normalfont\normalsize\bfseries\color{sesameSlate}}
+  {\thesubsubsection}{0.5em}{}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{sesameSlate} Spring Boot Security --- Smart Tourism}
+\fancyhead[R]{\small\color{sesameSlate}\leftmark}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0.3pt}
+
+\lstdefinestyle{javastyle}{
+    language=Java,
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen}\itshape,
+    keywordstyle=\color{sesameNavy}\bfseries,
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codepurple},
+    basicstyle=\ttfamily\scriptsize,
+    columns=fullflexible,
+    literate={->}{{->}}2 {=>}{{=>}}2,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=6pt,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{sesameBorder},
+    framesep=4pt,
+    xleftmargin=14pt
+}
+\lstdefinestyle{xmlstyle}{
+    language=XML,
+    backgroundcolor=\color{backcolour},
+    basicstyle=\ttfamily\scriptsize,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{sesameBorder},
+    numbers=left,
+    numberstyle=\tiny\color{codegray},
+    xleftmargin=14pt
+}
+\lstdefinestyle{bashstyle}{
+    language=bash,
+    backgroundcolor=\color{backcolour},
+    basicstyle=\ttfamily\scriptsize,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{sesameBorder},
+    numbers=left,
+    numberstyle=\tiny\color{codegray},
+    xleftmargin=14pt
+}
+\lstdefinestyle{propstyle}{
+    backgroundcolor=\color{backcolour},
+    basicstyle=\ttfamily\scriptsize,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{sesameBorder},
+    numbers=left,
+    numberstyle=\tiny\color{codegray},
+    xleftmargin=14pt
+}
+\lstset{style=javastyle}
+
+% Macro form: argument goes in the BOX BODY (commas/itemize-safe).
+\newcommand{\conceptBox}[1]{%
+\begin{tcolorbox}[enhanced,breakable,colback=sesameLight,colframe=sesameBlue,
+  coltitle=white,fonttitle=\bfseries\small,title={Important Concept},
+  arc=3pt,boxrule=0.8pt,left=8pt,right=8pt,top=6pt,bottom=6pt]#1\end{tcolorbox}}
+\newcommand{\tipBox}[1]{%
+\begin{tcolorbox}[enhanced,breakable,colback=sesameTealBg,colframe=sesameTeal,
+  coltitle=white,fonttitle=\bfseries\small,title={Practical Tip},
+  arc=3pt,boxrule=0.8pt,left=8pt,right=8pt,top=6pt,bottom=6pt]#1\end{tcolorbox}}
+\newcommand{\mistakeBox}[1]{%
+\begin{tcolorbox}[enhanced,breakable,colback=sesameAmberBg,colframe=sesameAmber,
+  coltitle=white,fonttitle=\bfseries\small,title={Common Mistake},
+  arc=3pt,boxrule=0.8pt,left=8pt,right=8pt,top=6pt,bottom=6pt]#1\end{tcolorbox}}
+\newcommand{\warnBox}[1]{%
+\begin{tcolorbox}[enhanced,breakable,colback=sesameCrimsonBg,colframe=sesameCrimson,
+  coltitle=white,fonttitle=\bfseries\small,title={Warning},
+  arc=3pt,boxrule=0.8pt,left=8pt,right=8pt,top=6pt,bottom=6pt]#1\end{tcolorbox}}
+\newcommand{\exampleBox}[1]{%
+\begin{tcolorbox}[enhanced,breakable,colback=sesameTint,colframe=sesameNavy,
+  coltitle=white,fonttitle=\bfseries\small,title={Worked Example},
+  arc=3pt,boxrule=0.8pt,left=8pt,right=8pt,top=6pt,bottom=6pt]#1\end{tcolorbox}}
+\newcommand{\exerciseBox}[1]{%
+\begin{tcolorbox}[enhanced,breakable,colback=white,colframe=sesameBlue,
+  coltitle=white,fonttitle=\bfseries\small,title={Exercise},
+  arc=3pt,boxrule=1pt,left=8pt,right=8pt,top=6pt,bottom=6pt]#1\end{tcolorbox}}
+
+% Environment form with custom titles (for main.tex front matter).
+\newtcolorbox{conceptBoxEnv}[1]{
+    enhanced, breakable,
+    colback=sesameLight, colframe=sesameBlue,
+    coltitle=white, fonttitle=\bfseries\small,
+    title={#1}, arc=3pt, boxrule=0.8pt,
+    left=8pt, right=8pt, top=6pt, bottom=6pt
+}
+\newtcolorbox{tipBoxEnv}[1]{
+    enhanced, breakable,
+    colback=sesameTealBg, colframe=sesameTeal,
+    coltitle=white, fonttitle=\bfseries\small,
+    title={#1}, arc=3pt, boxrule=0.8pt,
+    left=8pt, right=8pt, top=6pt, bottom=6pt
+}
+\newtcolorbox{warnBoxEnv}[1]{
+    enhanced, breakable,
+    colback=sesameCrimsonBg, colframe=sesameCrimson,
+    coltitle=white, fonttitle=\bfseries\small,
+    title={#1}, arc=3pt, boxrule=0.8pt,
+    left=8pt, right=8pt, top=6pt, bottom=6pt
+}
+
+% Label on its own paragraph, then body, then \par so floats stay outer.
+\newcommand{\obj}[1]{\par\noindent\textbf{Objective.}\par#1\par}
+\newcommand{\concept}[1]{\par\noindent\textbf{Concept.}\par#1\par}
+\newcommand{\why}[1]{\par\noindent\textbf{Why.}\par#1\par}
+\newcommand{\location}[1]{\par\noindent\textbf{Location.}\par#1\par}
+\newcommand{\integration}[1]{\par\noindent\textbf{Integration.}\par#1\par}
+\newcommand{\execution}[1]{\par\noindent\textbf{Execution.}\par#1\par}
+\newcommand{\testing}[1]{\par\noindent\textbf{Testing.}\par#1\par}
+\newcommand{\expected}[1]{\par\noindent\textbf{Expected result.}\par#1\par}
+
+\newcommand{\projpkg}{\texttt{tn.sesame.smartTourism}}
+\newcommand{\bootver}{4.1.2}
+\newcommand{\javaver}{25}
+\newcommand{\kcver}{26}
+
+% Fragile-content-safe environments (may contain lstlisting / tikz / tables)
+\newenvironment{objective}{\par\noindent\textbf{Objective.}\par}{\par}
+\newenvironment{conceptBlock}{\par\noindent\textbf{Concept.}\par}{\par}
+\newenvironment{whyBlock}{\par\noindent\textbf{Why.}\par}{\par}
+\newenvironment{locationBlock}{\par\noindent\textbf{Location.}\par}{\par}
+\newenvironment{integrationBlock}{\par\noindent\textbf{Integration.}\par}{\par}
+\newenvironment{executionBlock}{\par\noindent\textbf{Execution.}\par}{\par}
+\newenvironment{testingBlock}{\par\noindent\textbf{Testing.}\par}{\par}
+\newenvironment{expectedBlock}{\par\noindent\textbf{Expected result.}\par}{\par}
+\newtcolorbox{exampleBoxEnv}[1]{
+    enhanced, breakable,
+    colback=sesameTint, colframe=sesameNavy,
+    coltitle=white, fonttitle=\bfseries\small,
+    title={#1}, arc=3pt, boxrule=0.8pt,
+    left=8pt, right=8pt, top=6pt, bottom=6pt
+}
+\newtcolorbox{mistakeBoxEnv}[1]{
+    enhanced, breakable,
+    colback=sesameAmberBg, colframe=sesameAmber,
+    coltitle=white, fonttitle=\bfseries\small,
+    title={#1}, arc=3pt, boxrule=0.8pt,
+    left=8pt, right=8pt, top=6pt, bottom=6pt
+}
+\newtcolorbox{exerciseBoxEnv}[1]{
+    enhanced, breakable,
+    colback=white, colframe=sesameBlue,
+    coltitle=white, fonttitle=\bfseries\small,
+    title={#1}, arc=3pt, boxrule=1pt,
+    left=8pt, right=8pt, top=6pt, bottom=6pt
+}

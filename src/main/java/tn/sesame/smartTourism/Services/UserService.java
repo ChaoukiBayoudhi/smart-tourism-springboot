@@ -1,13 +1,95 @@
 package tn.sesame.smartTourism.Services;
 
-import org.springframework.beans.factory.annotation.Autowired;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tn.sesame.smartTourism.Entities.Tourist;
+import tn.sesame.smartTourism.Entities.User;
+import tn.sesame.smartTourism.Repositories.TouristRepository;
 import tn.sesame.smartTourism.Repositories.UserRepository;
+import tn.sesame.smartTourism.dto.UserResponse;
+import tn.sesame.smartTourism.dto.UserUpdateRequest;
+import tn.sesame.smartTourism.exception.ResourceNotFoundException;
+import tn.sesame.smartTourism.mapper.UserMapper;
+
+import java.util.List;
+import java.util.UUID;
 
 @Service
+@RequiredArgsConstructor
+@Transactional
 public class UserService {
-    @Autowired
-    private UserRepository userRepository;
 
+    private final UserRepository userRepository;
+    private final TouristRepository touristRepository;
+    private final UserMapper userMapper;
 
+    @Transactional(readOnly = true)
+    public UserResponse getCurrentUser(Jwt jwt) {
+        return userMapper.toResponse(resolveOrCreateTourist(jwt));
+    }
+
+    public Tourist resolveOrCreateTourist(Jwt jwt) {
+        String sub = jwt.getSubject();
+        return touristRepository.findByKeycloakSub(sub)
+                .or(() -> {
+                    String username = jwt.getClaimAsString("preferred_username");
+                    if (username != null) {
+                        return touristRepository.findByUsername(username);
+                    }
+                    return java.util.Optional.empty();
+                })
+                .orElseGet(() -> createTouristFromJwt(jwt));
+    }
+
+    private Tourist createTouristFromJwt(Jwt jwt) {
+        String preferredUsername = jwt.getClaimAsString("preferred_username");
+        String email = jwt.getClaimAsString("email");
+        String givenName = jwt.getClaimAsString("given_name");
+        String familyName = jwt.getClaimAsString("family_name");
+
+        String username = preferredUsername != null ? preferredUsername : "user-" + jwt.getSubject().substring(0, 8);
+        String safeEmail = email != null ? email : username + "@users.smart-tourism.local";
+
+        Tourist tourist = Tourist.builder()
+                .username(username)
+                .email(safeEmail)
+                .firstName(givenName != null ? givenName : "Tourist")
+                .lastName(familyName != null ? familyName : "User")
+                .active(true)
+                .keycloakSub(jwt.getSubject())
+                .preferredLanguage("en")
+                .build();
+        return touristRepository.save(tourist);
+    }
+
+    @Transactional(readOnly = true)
+    public List<UserResponse> findAll() {
+        return userRepository.findAll().stream().map(userMapper::toResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public UserResponse getById(UUID id) {
+        return userMapper.toResponse(requireUser(id));
+    }
+
+    public UserResponse update(UUID id, UserUpdateRequest request) {
+        User user = requireUser(id);
+        if (request.firstName() != null) {
+            user.setFirstName(request.firstName());
+        }
+        if (request.lastName() != null) {
+            user.setLastName(request.lastName());
+        }
+        if (request.phone() != null) {
+            user.setPhone(request.phone());
+        }
+        return userMapper.toResponse(user);
+    }
+
+    private User requireUser(UUID id) {
+        return userRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + id));
+    }
 }

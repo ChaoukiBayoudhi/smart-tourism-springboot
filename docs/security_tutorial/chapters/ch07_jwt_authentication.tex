@@ -1,0 +1,454 @@
+% ============================================================================
+% Chapter 7 --- JWT Authentication
+% Smart Tourism --- Spring Boot \bootver\ Security Guide
+% ============================================================================
+
+\chapter{JWT Authentication in Smart Tourism}
+\label{ch:jwt}
+
+\begin{conceptBoxEnv}{Chapter Objectives}
+\begin{itemize}[leftmargin=*]
+  \item Understand the three-part JWT structure (header, payload, signature).
+  \item Distinguish symmetric (HMAC) from asymmetric (RSA/ECDSA) signing.
+  \item Follow a Keycloak-issued token through every verification step inside
+        the Smart Tourism application.
+  \item Understand why refresh tokens exist and how they differ from access tokens.
+  \item Identify the limits of JWT regarding token revocation.
+\end{itemize}
+\end{conceptBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{What Is a JSON Web Token?}
+% -------------------------------------------------------------------------
+
+A \emph{JSON Web Token} (JWT, pronounced \textit{jot}) is a compact,
+URL-safe means of representing claims between two parties~\cite{rfc7519}.
+Every access token that Keycloak issues to the Smart Tourism clients is a JWT.
+
+\subsection{The Three-Part Structure}
+
+A JWT consists of three Base64url-encoded sections separated by dots:
+
+\[
+\underbrace{\texttt{eyJ\ldots}}_{\text{Header}}
+.\underbrace{\texttt{eyJ\ldots}}_{\text{Payload}}
+.\underbrace{\texttt{SflK\ldots}}_{\text{Signature}}
+\]
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Header} --- JSON object identifying the token type (\texttt{JWT})
+        and the signing algorithm, e.g., \texttt{RS256}.
+  \item \textbf{Payload} --- JSON object containing \emph{claims}: assertions
+        about the authenticated subject and the token itself.
+  \item \textbf{Signature} --- cryptographic proof that neither the header nor
+        the payload was modified in transit.
+\end{enumerate}
+
+\begin{exampleBoxEnv}{Decoded Keycloak JWT (Smart Tourism)}
+\textbf{Header:}
+\begin{lstlisting}[style=javastyle,language={}]
+{
+  "alg": "RS256",
+  "typ": "JWT",
+  "kid": "abc123"
+}
+\end{lstlisting}
+
+\textbf{Payload:}
+\begin{lstlisting}[style=javastyle,language={}]
+{
+  "iss": "http://localhost:8080/realms/smart-tourism",
+  "sub": "a4f9e2b1-...",
+  "aud": ["smart-tourism-api"],
+  "exp": 1734567890,
+  "iat": 1734564290,
+  "jti": "d7c3e1f0-...",
+  "realm_access": {
+    "roles": ["ROLE_TRAVELER"]
+  },
+  "resource_access": {
+    "smart-tourism-api": {
+      "roles": ["ATTRACTION_READ", "BOOKING_WRITE"]
+    }
+  },
+  "preferred_username": "alice",
+  "email": "alice@example.com"
+}
+\end{lstlisting}
+\end{exampleBoxEnv}
+
+\subsection{Standard Claims}
+
+\begin{longtable}{@{}lll@{}}
+\toprule
+\textbf{Claim} & \textbf{Name} & \textbf{Smart Tourism usage} \\
+\midrule
+\texttt{iss} & Issuer        & \texttt{http://localhost:8080/realms/smart-tourism} \\
+\texttt{sub} & Subject       & Keycloak UUID of the user \\
+\texttt{aud} & Audience      & Must contain \texttt{smart-tourism-api} \\
+\texttt{exp} & Expiry        & Unix timestamp; token rejected if past \\
+\texttt{iat} & Issued At     & Token creation time \\
+\texttt{jti} & JWT ID        & Unique identifier for the token \\
+\texttt{azp} & Authorized Party & Client that requested the token \\
+\bottomrule
+\end{longtable}
+
+\begin{warnBoxEnv}{Never Trust Unverified Claims}
+An attacker can \emph{decode} any JWT without a key --- Base64 is not
+encryption. The claims in the payload are only trustworthy \textbf{after the
+signature has been verified} against the issuer's public key. Your application
+must \emph{never} read claims from an unverified token.
+\end{warnBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Signing Algorithms: HMAC vs.\ RSA vs.\ ECDSA}
+% -------------------------------------------------------------------------
+
+\subsection{Symmetric Signing (HMAC-SHA256 --- HS256)}
+
+With HMAC, the \emph{same secret key} is used to both sign and verify.
+This means every party that verifies tokens must also possess the secret ---
+which is impractical in a distributed system where the Resource Server
+(Spring Boot) should not know the Authorization Server's secret.
+
+\begin{mistakeBoxEnv}{HS256 is Wrong for Keycloak + Resource Server}
+Never configure Spring Boot to verify JWTs with a shared HMAC secret when
+Keycloak is the issuer. Use the JWK Set URI approach (\texttt{RS256} or
+\texttt{ES256}) so Spring Boot only needs Keycloak's \emph{public} key.
+\end{mistakeBoxEnv}
+
+\subsection{Asymmetric Signing (RSA-SHA256 --- RS256)}
+
+Keycloak signs tokens with its \textbf{private RSA key}. Any party ---
+including the Smart Tourism Spring Boot application --- can verify the
+signature using Keycloak's publicly accessible \textbf{public key} without
+ever learning the private key. This is the recommended approach.
+
+\begin{tikzpicture}[
+  node distance=1.4cm and 2.6cm,
+  box/.style={draw=sesameNavy, fill=sesameLight, rounded corners=4pt,
+              minimum width=2.6cm, minimum height=1cm, align=center,
+              font=\small\bfseries},
+  arr/.style={-{Stealth}, thick, color=sesameBlue}
+]
+\node[box] (kc)  {Keycloak\\(Private Key)};
+\node[box, right=of kc] (token) {JWT\\(RS256)};
+\node[box, right=of token] (sb)  {Spring Boot\\(Public Key)};
+
+\draw[arr] (kc) -- node[above,font=\tiny]{sign} (token);
+\draw[arr] (token) -- node[above,font=\tiny]{verify} (sb);
+
+\node[below=0.4cm of token, font=\scriptsize\itshape, color=sesameSlate]
+  {Public key fetched from \texttt{/realms/smart-tourism/protocol/openid-connect/certs}};
+\end{tikzpicture}
+
+\subsection{ECDSA (ES256)}
+
+Elliptic-Curve Digital Signature Algorithm offers equivalent security to
+RSA with shorter key/signature sizes. Keycloak~\kcver\ supports ES256 as
+well. The Spring Boot configuration is identical --- only the algorithm
+identifier in the JWT header changes.
+
+% -------------------------------------------------------------------------
+\section{The Verification Workflow in Smart Tourism}
+% -------------------------------------------------------------------------
+
+This section traces the \emph{exact} path a bearer token takes through
+the Smart Tourism application.
+
+\subsection{Step 1 --- Fetch the JWK Set}
+
+On startup (and periodically thereafter), \texttt{NimbusJwtDecoder} issues
+an HTTP GET to Keycloak's JWK Set endpoint:
+
+\begin{lstlisting}[style=propstyle,caption={application.properties -- JWK URI}]
+spring.security.oauth2.resourceserver.jwt.jwk-set-uri=\
+  http://localhost:8080/realms/smart-tourism/protocol/openid-connect/certs
+\end{lstlisting}
+
+Keycloak responds with the realm's current signing key(s) in JWK format.
+Spring Boot caches these keys and uses the \texttt{kid} header of each
+incoming JWT to select the matching key.
+
+\subsection{Step 2 --- Signature Verification}
+
+\begin{lstlisting}[style=javastyle,caption={SecurityConfig.java -- NimbusJwtDecoder with validators}]
+// Location: tn.sesame.smartTourism.config.SecurityConfig
+
+@Bean
+public JwtDecoder jwtDecoder() {
+    NimbusJwtDecoder decoder = NimbusJwtDecoder
+        .withJwkSetUri(jwkSetUri)   // from @Value("${spring.security...}")
+        .build();
+
+    OAuth2TokenValidator<Jwt> issuerValidator =
+        JwtValidators.createDefaultWithIssuer(
+            "http://localhost:8080/realms/smart-tourism");
+
+    OAuth2TokenValidator<Jwt> audienceValidator =
+        new JwtClaimValidator<List<String>>(
+            JwtClaimNames.AUD,
+            aud -> aud != null && aud.contains("smart-tourism-api"));
+
+    decoder.setJwtValidator(
+        new DelegatingOAuth2TokenValidator<>(
+            issuerValidator, audienceValidator));
+
+    return decoder;
+}
+\end{lstlisting}
+
+\begin{conceptBoxEnv}{What \texttt{JwtValidators.createDefaultWithIssuer()} checks}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Expiry (\texttt{exp})} --- rejects tokens whose expiry is in
+        the past (with a 60-second clock skew tolerance).
+  \item \textbf{Not-Before (\texttt{nbf})} --- rejects tokens not yet valid.
+  \item \textbf{Issuer (\texttt{iss})} --- must exactly equal the configured
+        value.
+\end{itemize}
+\end{conceptBoxEnv}
+
+\subsection{Step 3 --- Audience Validation}
+
+The custom \texttt{audienceValidator} above ensures the \texttt{aud} claim
+includes \texttt{smart-tourism-api}. Without this check a token minted for
+a different Keycloak client could be replayed against the Smart Tourism API.
+
+\subsection{Step 4 --- Conversion to Spring Authentication}
+
+After validation, \texttt{KeycloakJwtAuthenticationConverter} maps the
+\texttt{realm\_access.roles} and \texttt{resource\_access} claims to Spring
+Security \texttt{GrantedAuthority} objects:
+
+\begin{lstlisting}[style=javastyle,caption={KeycloakJwtAuthenticationConverter.java (excerpt)}]
+// Location: tn.sesame.smartTourism.security
+
+public class KeycloakJwtAuthenticationConverter
+        implements Converter<Jwt, AbstractAuthenticationToken> {
+
+    @Override
+    public AbstractAuthenticationToken convert(Jwt jwt) {
+        Collection<GrantedAuthority> authorities = extractAuthorities(jwt);
+        return new JwtAuthenticationToken(jwt, authorities,
+                jwt.getClaimAsString("preferred_username"));
+    }
+
+    private Collection<GrantedAuthority> extractAuthorities(Jwt jwt) {
+        Set<GrantedAuthority> authorities = new HashSet<>();
+
+        // Realm-level roles
+        Map<String, Object> realmAccess =
+            jwt.getClaimAsMap("realm_access");
+        if (realmAccess != null) {
+            List<String> roles = (List<String>) realmAccess.get("roles");
+            if (roles != null) {
+                roles.stream()
+                    .map(r -> new SimpleGrantedAuthority(
+                             r.startsWith("ROLE_") ? r : "ROLE_" + r))
+                    .forEach(authorities::add);
+            }
+        }
+        return authorities;
+    }
+}
+\end{lstlisting}
+
+\begin{tipBoxEnv}{ROLE\_ prefix convention}
+Spring Security's \texttt{hasRole("ADMIN")} checks for the authority
+\texttt{ROLE\_ADMIN}. The converter ensures the prefix is always present so
+that \texttt{@PreAuthorize("hasRole('ADMIN')")} works as expected.
+\end{tipBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Access Tokens vs.\ Refresh Tokens}
+% -------------------------------------------------------------------------
+
+\begin{longtable}{@{}p{3cm}p{5.5cm}p{5.5cm}@{}}
+\toprule
+\textbf{Property} & \textbf{Access Token} & \textbf{Refresh Token} \\
+\midrule
+Lifetime     & Short (5--15 minutes)             & Long (hours to days) \\
+Sent to      & Resource Server on every request & Only to Authorization Server \\
+Format       & JWT (self-contained)             & Opaque or JWT \\
+Purpose      & Prove authorization to APIs      & Obtain a new access token \\
+Revocable    & Only by expiry (see below)       & Stored server-side; can be revoked \\
+\bottomrule
+\end{longtable}
+
+The Smart Tourism Spring Boot application \textbf{only receives access
+tokens}. It never sees refresh tokens, which remain between the client
+(e.g., a mobile app) and Keycloak.
+
+% -------------------------------------------------------------------------
+\section{JWT and Token Revocation}
+% -------------------------------------------------------------------------
+
+A fundamental trade-off of stateless JWTs is that they cannot be revoked
+before expiry without additional infrastructure.
+
+\begin{conceptBoxEnv}{Why Revocation Is Hard with JWTs}
+Once a JWT is signed, any Resource Server that trusts the issuer will accept
+it until \texttt{exp}. There is no central list of valid tokens.
+If a user logs out or changes their password, existing access tokens remain
+valid until they expire.
+\end{conceptBoxEnv}
+
+Mitigations used in the Smart Tourism project:
+\begin{itemize}[leftmargin=*]
+  \item Short access-token lifetime (configured in Keycloak realm settings).
+  \item Token introspection endpoint (\texttt{/protocol/openid-connect/token/introspect})
+        for sensitive operations --- this is a network call but provides real-time
+        validity~\cite{rfc7662}.
+  \item Keycloak session invalidation on logout --- refresh tokens are revoked,
+        preventing renewal.
+\end{itemize}
+
+% -------------------------------------------------------------------------
+\section{Why JWTs Are Not Encrypted by Default}
+% -------------------------------------------------------------------------
+
+A standard JWT is a \textbf{JWS} (JSON Web Signature) --- the payload is
+visible to anyone who intercepts it. \textbf{Transport-layer encryption
+(HTTPS/TLS) is mandatory} to prevent eavesdropping. Never send JWTs over
+plain HTTP in production.
+
+An encrypted JWT (JWE) adds a fourth and fifth part, but it is rare in
+practice because TLS already protects the channel; encrypting the token
+again duplicates effort. The important point is: \emph{signing != encrypting}.
+
+\begin{warnBoxEnv}{Signing != Encrypting}
+\texttt{jwt.getClaimAsString("email")} returns data that the whole network
+can read if TLS is not used. Sensitive personal data should never appear in
+JWT claims when possible. The Smart Tourism API should use HTTPS in production
+(see Chapter~\ref{ch:web_security}).
+\end{warnBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Illustrative: Homemade JWT Issuer (FORBIDDEN for Lab)}
+% -------------------------------------------------------------------------
+
+\begin{warnBoxEnv}{LAB POLICY --- This Section Is for Educational Contrast Only}
+The code below shows how a Spring Boot application could \emph{theoretically}
+mint its own JWTs using \texttt{java-jwt}. \textbf{This approach is strictly
+prohibited for Lab~1 submission.} Keycloak must be the Authorization Server.
+Implementing a homemade issuer will result in rejection of the lab. This
+section exists only to demystify the JWT format and to contrast the
+correct Keycloak-based approach.
+\end{warnBoxEnv}
+
+\subsubsection*{[ILLUSTRATIVE --- DO NOT USE IN LAB] \texttt{TokenService.java}}
+
+\begin{lstlisting}[style=javastyle,caption={[FORBIDDEN] Illustrative homemade issuer -- NOT for lab}]
+// === FORBIDDEN FOR LAB --- ILLUSTRATIVE ONLY ===
+// This shows what NOT to do.
+// Your project MUST use Keycloak as the Authorization Server.
+
+import com.auth0.jwt.JWT;
+import com.auth0.jwt.algorithms.Algorithm;
+
+@Service
+public class ForbiddenTokenService {
+
+    private static final String SECRET = "change-me-not-secure";
+
+    // BAD: minting tokens locally bypasses Keycloak entirely
+    public String mintToken(String username, List<String> roles) {
+        return JWT.create()
+            .withIssuer("homemade-issuer")           // NOT Keycloak
+            .withSubject(username)
+            .withClaim("roles", roles)
+            .withExpiresAt(new Date(System.currentTimeMillis() + 3_600_000))
+            .sign(Algorithm.HMAC256(SECRET));         // shared secret = bad
+    }
+
+    // BAD: verifying with a shared secret
+    public DecodedJWT verifyToken(String token) {
+        JWTVerifier verifier = JWT.require(Algorithm.HMAC256(SECRET)).build();
+        return verifier.verify(token);
+    }
+}
+// === END OF FORBIDDEN CODE ===
+\end{lstlisting}
+
+Problems with this homemade approach:
+\begin{itemize}[leftmargin=*]
+  \item The shared HMAC secret must be distributed to every service --- a
+        single compromise breaks all tokens.
+  \item There is no identity federation, no MFA, no session management.
+  \item It duplicates Keycloak's already-tested and audited code.
+  \item It violates the lab policy and production security best practices.
+\end{itemize}
+
+The correct Smart Tourism implementation uses \textbf{Keycloak as the sole
+issuer}. Spring Boot only \emph{validates} tokens; it never mints them.
+
+% -------------------------------------------------------------------------
+\section{Complete Request Flow Diagram}
+% -------------------------------------------------------------------------
+
+\begin{tikzpicture}[
+  node distance=1.0cm and 0.5cm,
+  box/.style={draw=sesameNavy, fill=sesameLight, rounded corners=3pt,
+              minimum width=2.4cm, minimum height=0.8cm, align=center,
+              font=\scriptsize\bfseries},
+  sbox/.style={draw=sesameTeal, fill=sesameTealBg, rounded corners=3pt,
+               minimum width=2.4cm, minimum height=0.8cm, align=center,
+               font=\scriptsize\bfseries},
+  rbox/.style={draw=sesameCrimson, fill=sesameCrimsonBg, rounded corners=3pt,
+               minimum width=2.4cm, minimum height=0.8cm, align=center,
+               font=\scriptsize\bfseries},
+  arr/.style={-{Stealth}, thick, color=sesameBlue},
+  note/.style={font=\tiny\itshape, color=sesameSlate}
+]
+
+\node[box]  (client)  {Client\\(Mobile/SPA)};
+\node[sbox, right=2.5cm of client]  (kc)     {Keycloak\\:8080};
+\node[box,  below=1.8cm of kc]      (spring) {Spring Boot\\:8081};
+\node[rbox, right=2.5cm of spring]  (reject) {401 / 403};
+\node[sbox, left=2.5cm of spring]   (ctrl)   {Controller\\Response};
+
+\draw[arr] (client) -- node[above,note]{(1) auth request} (kc);
+\draw[arr] (kc) -- node[right,note]{(2) JWT access token} (client);
+\draw[arr] (client.south) -- ++(0,-0.5) -| node[note,near start,below]{(3) Bearer JWT} (spring);
+\draw[arr] (spring) -- node[above,note]{(4a) invalid/expired} (reject);
+\draw[arr] (spring) -- node[above,note]{(4b) valid} (ctrl);
+\end{tikzpicture}
+
+% -------------------------------------------------------------------------
+\section{Summary and Key Rules}
+% -------------------------------------------------------------------------
+
+\begin{tipBoxEnv}{JWT Rules to Remember}
+\begin{enumerate}[leftmargin=*]
+  \item Always verify the signature before reading claims.
+  \item Validate \texttt{iss}, \texttt{aud}, and \texttt{exp} on every request.
+  \item Use RS256 or ES256 (asymmetric); never use HS256 with Keycloak.
+  \item JWTs are \emph{signed}, not encrypted --- use HTTPS.
+  \item Short-lived access tokens reduce the blast radius of compromise.
+  \item The Resource Server (Spring Boot) must \textbf{never} mint tokens.
+  \item Keycloak is the single source of truth for all tokens in this project.
+\end{enumerate}
+\end{tipBoxEnv}
+
+\begin{exerciseBoxEnv}{Exercise 7.1 --- Inspect a Keycloak Token}
+\obj{Decode and examine a real Keycloak JWT.}
+\begin{enumerate}[leftmargin=*]
+  \item Start Keycloak and the Smart Tourism application via Docker Compose.
+  \item Obtain a token using the Client Credentials flow:
+\begin{lstlisting}[style=bashstyle]
+curl -s -X POST \
+  http://localhost:8080/realms/smart-tourism/protocol/openid-connect/token \
+  -d "grant_type=client_credentials" \
+  -d "client_id=smart-tourism-api" \
+  -d "client_secret=YOUR_SECRET" \
+  | jq .
+\end{lstlisting}
+  \item Copy the \texttt{access\_token} value and paste it at
+        \href{https://jwt.io}{jwt.io}.
+  \item Identify: issuer, audience, subject, expiry, and realm roles.
+  \item Compare the \texttt{alg} claim in the header --- it should be
+        \texttt{RS256}.
+\end{enumerate}
+\expected{You see all decoded claims and can confirm the token matches the
+  realm and audience configured in \texttt{application.properties}.}
+\end{exerciseBoxEnv}

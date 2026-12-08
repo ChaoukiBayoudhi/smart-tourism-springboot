@@ -1,0 +1,631 @@
+% ============================================================
+%  Chapter 6 -- Security Filters
+%  Smart Tourism Platform ~ tn.sesame.smartTourism
+% ============================================================
+\chapter{Security Filters}
+\label{ch:filters}
+
+\obj{By the end of this chapter you will be able to:
+\begin{itemize}
+  \item Enumerate the Spring Security filters relevant to a JWT resource server
+        and explain their order and purpose.
+  \item Explain what \texttt{BearerTokenAuthenticationFilter} does and when it
+        fires.
+  \item Implement a custom \texttt{OncePerRequestFilter} that injects a
+        correlation ID into MDC and records an audit entry for every API call.
+  \item Register the custom filter safely using
+        \texttt{addFilterAfter(BearerTokenAuthenticationFilter.class)} so it
+        always executes in an authenticated context.
+  \item Identify and avoid common filter-related mistakes.
+\end{itemize}}
+
+% ------------------------------------------------------------
+\section{The Spring Security Filter Chain in Depth}
+\label{sec:filter-depth}
+
+\concept{Every \texttt{SecurityFilterChain} bean contains an ordered list of
+\texttt{Filter} implementations.  Spring Security defines the ordering of its
+own filters using the \texttt{SecurityFilterOrder} enum (or hardcoded integer
+constants in older versions).  You can inspect the active order at runtime
+by enabling DEBUG logging for
+\texttt{org.springframework.security.web.FilterChainProxy}.}
+
+\begin{lstlisting}[style=propstyle, caption={Enable filter chain debug logging}]
+logging.level.org.springframework.security.web.FilterChainProxy=DEBUG
+\end{lstlisting}
+
+Table~\ref{tab:filter-order} shows the filters relevant to the Smart Tourism API
+in their execution order.
+
+\begin{table}[H]
+  \centering
+  \caption{Spring Security filter execution order (resource server subset)}
+  \label{tab:filter-order}
+  \renewcommand{\arraystretch}{1.3}
+  \small
+  \begin{tabular}{rll}
+    \hline
+    \textbf{Order} & \textbf{Filter}                        & \textbf{Purpose} \\
+    \hline
+    100  & \texttt{DisableEncodeUrlFilter}        & Prevents session ID in URL \\
+    200  & \texttt{SecurityContextHolderFilter}   & Sets up \texttt{SecurityContextHolder} \\
+    400  & \texttt{LogoutFilter}                  & Handles \texttt{/logout} \\
+    1100 & \texttt{BearerTokenAuthenticationFilter} & Extracts \& verifies JWT \\
+    1200 & \textbf{$\leftarrow$ custom filter goes here}    & Correlation ID / audit \\
+    1500 & \texttt{RequestCacheAwareFilter}       & Saves/restores pending requests \\
+    1600 & \texttt{SecurityContextHolderAwareRequestFilter} & Servlet API integration \\
+    1900 & \texttt{AnonymousAuthenticationFilter} & Creates anonymous token if none set \\
+    3000 & \texttt{AuthorizationFilter}           & Enforces HTTP authorization rules \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\tipBox{%
+  Your custom filter at position~1200 runs \emph{after}
+  \texttt{BearerTokenAuthenticationFilter} (1100), so the
+  \texttt{SecurityContext} is populated and you can safely read the caller's
+  identity.  It runs \emph{before} \texttt{AuthorizationFilter} (3000), so you
+  can record an audit entry even before access is granted or denied.}
+
+% ------------------------------------------------------------
+\section{BearerTokenAuthenticationFilter in Detail}
+\label{sec:bearer-filter}
+
+\texttt{BearerTokenAuthenticationFilter} is the heart of the JWT resource server
+integration.  Its processing logic is:
+
+\begin{enumerate}
+  \item Delegate to \texttt{BearerTokenExtractor} to look for an
+        \texttt{Authorization: Bearer <token>} header (or \texttt{access\_token}
+        query parameter, if enabled).
+  \item If no token is found, call \texttt{chain.doFilter()} and return---the
+        request reaches \texttt{AnonymousAuthenticationFilter} and gets an
+        anonymous principal.
+  \item If a token is found, call \texttt{AuthenticationManager.authenticate()},
+        which invokes the \texttt{JwtDecoder} and then the
+        \texttt{KeycloakJwtAuthenticationConverter}.
+  \item On success, store the resulting \texttt{JwtAuthenticationToken} in
+        \texttt{SecurityContextHolder} and continue the chain.
+  \item On failure (invalid signature, expired token, wrong audience), invoke
+        \texttt{AuthenticationEntryPoint} and return HTTP~401.
+\end{enumerate}
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[
+      node distance=0.5cm,
+      jwstep/.style={rectangle, draw, rounded corners, fill=green!10,
+                   minimum width=8cm, minimum height=0.65cm, font=\small},
+      cond/.style={diamond, draw, fill=yellow!20,
+                   minimum width=1.4cm, minimum height=0.65cm, font=\scriptsize,
+                   text width=2.4cm, align=center},
+      err/.style={rectangle, draw, fill=red!15,
+                  minimum width=3cm, minimum height=0.65cm, font=\small},
+      arr/.style={->, thick, >=stealth}
+    ]
+    \node[jwstep]  (s1) {Extract \texttt{Authorization: Bearer <token>}};
+    \node[cond,  below=0.6cm of s1] (c1) {Token present?};
+    \node[jwstep,  below right=0.6cm and 1.0cm of c1] (s2) {Decode \& validate JWT};
+    \node[cond,  below=0.5cm of s2]  (c2) {Valid?};
+    \node[jwstep,  below right=0.5cm and 0.5cm of c2] (s3) {Convert to JwtAuthenticationToken};
+    \node[jwstep,  below=0.5cm of s3]  (s4) {Store in SecurityContextHolder};
+    \node[jwstep,  below=0.5cm of s4]  (s5) {chain.doFilter() --- continue};
+    \node[err,   below left=0.5cm and 0.5cm of c2]  (e1) {HTTP 401};
+    \node[jwstep,  below left=0.5cm and 0.8cm of c1]  (anon) {Anonymous --- continue};
+
+    \draw[arr] (s1) -- (c1);
+    \draw[arr] (c1) -- node[right, font=\scriptsize]{Yes} (s2);
+    \draw[arr] (c1) -- node[left,  font=\scriptsize]{No}  (anon);
+    \draw[arr] (s2) -- (c2);
+    \draw[arr] (c2) -- node[right, font=\scriptsize]{Yes} (s3);
+    \draw[arr] (c2) -- node[left,  font=\scriptsize]{No}  (e1);
+    \draw[arr] (s3) -- (s4);
+    \draw[arr] (s4) -- (s5);
+  \end{tikzpicture}
+  \caption{BearerTokenAuthenticationFilter processing flow.}
+  \label{fig:bearer-filter}
+\end{figure}
+
+% ------------------------------------------------------------
+\section{Why Write a Custom Filter?}
+\label{sec:why-custom-filter}
+
+The Smart Tourism API has two cross-cutting concerns that benefit from a
+filter-level implementation:
+
+\begin{enumerate}
+  \item \textbf{Correlation ID:}  Every API call in a microservice environment
+        should carry a unique trace identifier so that log entries across
+        services can be correlated.  The filter generates a UUID (or reads an
+        incoming \texttt{X-Correlation-ID} header) and places it in the SLF4J
+        MDC so it appears in every log line for that request.
+
+  \item \textbf{Audit logging:}  Knowing \emph{who called what, when} is a
+        legal and security requirement for a tourism platform that processes
+        personal data.  The filter records method, path, caller identity, status
+        code, and duration to the \texttt{AuditLog} entity.
+\end{enumerate}
+
+\why{Placing these concerns in a filter ensures they fire for \emph{every}
+request regardless of which controller or service handles it.  Putting them in
+a service or AOP advice would miss requests that fail before reaching the
+business layer (e.g.\ 401s rejected by the security chain).}
+
+% ------------------------------------------------------------
+\section{Implementing AuditCorrelationFilter}
+\label{sec:audit-filter}
+
+\subsection{Objective}
+\obj{Create \texttt{AuditCorrelationFilter}, a \texttt{OncePerRequestFilter}
+that:
+\begin{enumerate}
+  \item Reads or generates an \texttt{X-Correlation-ID} request header.
+  \item Puts the correlation ID into MDC so all logs for the request carry it.
+  \item Records an \texttt{AuditLog} entry after the filter chain completes,
+        capturing the caller's subject, HTTP method, path, response status,
+        and duration.
+  \item Clears MDC after the response is committed.
+\end{enumerate}}
+
+\subsection{Concept}
+\concept{\texttt{OncePerRequestFilter} guarantees the filter body executes
+\textbf{exactly once per request}, even in dispatcher-forward scenarios (e.g.\
+error dispatch in Tomcat).  This is the correct base class for security and
+auditing filters.}
+
+\subsection{Why (Location)}
+\why{Registering after \texttt{BearerTokenAuthenticationFilter} means the
+\texttt{SecurityContext} is populated; the filter can safely retrieve the
+caller's JWT subject for the audit record.  Registering \emph{before}
+\texttt{AuthorizationFilter} means the audit record is written even for 403
+responses.}
+
+\location{Create the new file at:\\
+\texttt{src/main/java/tn/sesame/smartTourism/security/AuditCorrelationFilter.java}}
+
+\subsection{Implementation}
+
+\begin{lstlisting}[style=javastyle,
+  caption={AuditCorrelationFilter -- full implementation},
+  label={lst:audit-filter}]
+package tn.sesame.smartTourism.security;
+
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
+import org.springframework.lang.NonNull;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.stereotype.Component;
+import org.springframework.web.filter.OncePerRequestFilter;
+import tn.sesame.smartTourism.Entities.AuditLog;
+import tn.sesame.smartTourism.Repositories.AuditLogRepository;
+
+import java.io.IOException;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+/**
+ * Runs after BearerTokenAuthenticationFilter so the SecurityContext is populated.
+ * Provides two services:
+ *   1. Correlation ID propagation via SLF4J MDC
+ *   2. Per-request audit logging to the AuditLog entity
+ */
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class AuditCorrelationFilter extends OncePerRequestFilter {
+
+    private static final String CORRELATION_HEADER = "X-Correlation-ID";
+    private static final String MDC_KEY            = "correlationId";
+
+    private final AuditLogRepository auditLogRepository;
+
+    @Override
+    protected void doFilterInternal(
+            @NonNull HttpServletRequest  request,
+            @NonNull HttpServletResponse response,
+            @NonNull FilterChain         filterChain)
+            throws ServletException, IOException {
+
+        // ----------------------------------------------------------------
+        // 1. Resolve or generate correlation ID
+        // ----------------------------------------------------------------
+        String correlationId = request.getHeader(CORRELATION_HEADER);
+        if (correlationId == null || correlationId.isBlank()) {
+            correlationId = UUID.randomUUID().toString();
+        }
+        // Echo it back so clients can correlate their call
+        response.setHeader(CORRELATION_HEADER, correlationId);
+        MDC.put(MDC_KEY, correlationId);
+
+        long startNanos = System.nanoTime();
+
+        try {
+            // ----------------------------------------------------------------
+            // 2. Continue the filter chain
+            // ----------------------------------------------------------------
+            filterChain.doFilter(request, response);
+
+        } finally {
+            // ----------------------------------------------------------------
+            // 3. Build audit record (runs even on exception / 4xx / 5xx)
+            // ----------------------------------------------------------------
+            long durationMs = (System.nanoTime() - startNanos) / 1_000_000;
+            String callerSub = resolveCallerSub();
+
+            log.info("[AUDIT] corr={} sub={} method={} path={} status={} duration={}ms",
+                    correlationId,
+                    callerSub != null ? callerSub : "anonymous",
+                    request.getMethod(),
+                    request.getRequestURI(),
+                    response.getStatus(),
+                    durationMs);
+
+            // Persist to DB only for authenticated calls to /api/v1
+            if (callerSub != null
+                    && request.getRequestURI().startsWith("/api/v1")) {
+                persistAuditLog(correlationId, callerSub, request, response, durationMs);
+            }
+
+            // ----------------------------------------------------------------
+            // 4. Always clean up MDC to prevent leaks between pooled threads
+            // ----------------------------------------------------------------
+            MDC.remove(MDC_KEY);
+        }
+    }
+
+    // ----------------------------------------------------------------
+    // Extract the JWT subject from the SecurityContext.
+    // Returns null if the request is unauthenticated.
+    // ----------------------------------------------------------------
+    private String resolveCallerSub() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth instanceof JwtAuthenticationToken /* jwtAuth */
+                && jwtAuth.getPrincipal() instanceof Jwt) {
+            return jwt.getSubject();
+        }
+        return null;
+    }
+
+    // ----------------------------------------------------------------
+    // Persist an AuditLog record.  Using a try/catch so an audit write
+    // failure never breaks the actual API response.
+    // ----------------------------------------------------------------
+    private void persistAuditLog(String correlationId,
+                                  String callerSub,
+                                  HttpServletRequest request,
+                                  HttpServletResponse response,
+                                  long durationMs) {
+        try {
+            AuditLog entry = AuditLog.builder()
+                    .correlationId(correlationId)
+                    .userSub(callerSub)
+                    .httpMethod(request.getMethod())
+                    .requestPath(request.getRequestURI())
+                    .responseStatus(response.getStatus())
+                    .durationMs(durationMs)
+                    .occurredAt(LocalDateTime.now())
+                    .build();
+            auditLogRepository.save(entry);
+        } catch (Exception ex) {
+            // Log but do not propagate -- audit failure must not break the API
+            log.warn("[AUDIT] Failed to persist audit log entry: {}", ex.getMessage());
+        }
+    }
+}
+\end{lstlisting}
+
+\subsection{Explanation}
+
+The filter has four logical phases:
+
+\begin{description}
+  \item[Phase 1 --- Correlation ID.]  The filter honours an incoming
+        \texttt{X-Correlation-ID} header, allowing upstream gateways (e.g.\
+        NGINX, Kong) to inject a trace ID that flows through every log line.
+        If no header is present, a new UUID is generated.  MDC is set before
+        \texttt{filterChain.doFilter()} so \emph{all} downstream log statements
+        automatically carry the correlation ID.
+
+  \item[Phase 2 --- Delegation.]  \texttt{filterChain.doFilter()} passes control
+        to the next filter in the chain (ultimately reaching the controller and
+        back).
+
+  \item[Phase 3 --- Audit record.]  The \texttt{finally} block fires regardless
+        of whether the chain threw an exception.  By this point
+        \texttt{response.getStatus()} is committed, so the status code is
+        accurate.  \texttt{resolveCallerSub()} accesses the
+        \texttt{SecurityContext} which was populated by
+        \texttt{BearerTokenAuthenticationFilter} earlier in the chain.
+
+  \item[Phase 4 --- MDC cleanup.]  SLF4J MDC is backed by \texttt{ThreadLocal}.
+        In a servlet container, threads are pooled and reused.  Failing to
+        clear MDC would cause the correlation ID of one request to appear in
+        the logs of a completely different future request running on the same
+        thread.
+\end{description}
+
+\mistakeBox{%
+  \begin{itemize}
+    \item \textbf{Clearing MDC in the try block (not finally):}  If the filter
+          chain throws, MDC is never cleared and leaks into the next request on
+          the same thread.
+    \item \textbf{Calling \texttt{response.getStatus()} before
+          \texttt{filterChain.doFilter()}:}  The status is not committed until
+          the response is written.  Always read it in the \texttt{finally}
+          block.
+    \item \textbf{Letting audit persistence exceptions propagate:}  The
+          \texttt{try/catch} in \texttt{persistAuditLog} is intentional.
+          A database outage must not make the entire API return 500.
+  \end{itemize}}
+
+% ------------------------------------------------------------
+\section{Registering the Filter in SecurityConfig}
+\label{sec:filter-registration}
+
+\concept{Custom filters must be added to the \texttt{SecurityFilterChain} using
+\texttt{HttpSecurity.addFilterAfter()} (or \texttt{addFilterBefore()},
+\texttt{addFilterAt()}).  Spring will not auto-detect a \texttt{@Component}
+filter and add it to the \emph{security} filter chain; it adds it to the
+\emph{servlet} filter chain (via \texttt{FilterRegistrationBean}), which runs
+outside Spring Security.}
+
+\warnBox{%
+  If you annotate a filter with \texttt{@Component} \emph{without} disabling
+  the automatic servlet registration, it will fire \textbf{twice}: once from the
+  servlet container registration and once from the security chain.  Prevent
+  double-firing by either:
+  \begin{enumerate}
+    \item Adding a \texttt{FilterRegistrationBean} with \texttt{setEnabled(false)}, or
+    \item Registering the filter \emph{only} through \texttt{addFilterAfter}
+          and removing \texttt{@Component} (using constructor injection in
+          \texttt{SecurityConfig} instead).
+  \end{enumerate}}
+
+The recommended approach for a security-scoped filter: keep \texttt{@Component}
+for Spring's dependency injection but suppress the servlet auto-registration:
+
+\begin{lstlisting}[style=javastyle,
+  caption={Disabling auto-registration and wiring into the security chain}]
+// In SecurityConfig.java -- add to the existing class
+
+private final AuditCorrelationFilter auditCorrelationFilter;
+
+public SecurityConfig(KeycloakJwtAuthenticationConverter keycloakConverter,
+                      AuditCorrelationFilter auditCorrelationFilter) {
+    this.keycloakConverter       = keycloakConverter;
+    this.auditCorrelationFilter  = auditCorrelationFilter;
+}
+
+// Prevent Tomcat from registering AuditCorrelationFilter as a bare servlet filter
+@Bean
+public FilterRegistrationBean<AuditCorrelationFilter>
+        auditFilterRegistration(AuditCorrelationFilter filter) {
+    FilterRegistrationBean<AuditCorrelationFilter> reg = new FilterRegistrationBean<>(filter);
+    reg.setEnabled(false);   // Disable servlet-level registration
+    return reg;
+}
+
+// Add to securityFilterChain:
+@Bean
+public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    return http
+            .csrf(AbstractHttpConfigurer::disable)
+            .sessionManagement(sm ->
+                sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .authorizeHttpRequests(auth -> auth
+                .requestMatchers("/actuator/health", "/actuator/info").permitAll()
+                .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.GET, "/api/v1/destinations/**")
+                    .hasAnyRole("TOURIST", "TOURISM_AGENT")
+                .requestMatchers(HttpMethod.PUT, "/api/v1/hotels/**")
+                    .hasRole("HOTEL_MANAGER")
+                .requestMatchers(HttpMethod.POST, "/api/v1/bookings/**")
+                    .hasRole("TOURIST")
+                .anyRequest().authenticated()
+            )
+            .oauth2ResourceServer(oauth2 -> oauth2
+                .jwt(jwt -> jwt
+                    .decoder(jwtDecoder())
+                    .jwtAuthenticationConverter(keycloakConverter))
+            )
+            // Register after BearerTokenAuthenticationFilter so SecurityContext is set
+            .addFilterAfter(auditCorrelationFilter,
+                    BearerTokenAuthenticationFilter.class)
+            .build();
+}
+\end{lstlisting}
+
+\integration{The \texttt{addFilterAfter(auditCorrelationFilter,
+BearerTokenAuthenticationFilter.class)} call places
+\texttt{AuditCorrelationFilter} at position~1200 in Table~\ref{tab:filter-order},
+exactly between JWT authentication and HTTP authorization.  The filter sees an
+authenticated (or anonymous) principal and writes the audit log before the
+authorization decision is recorded.}
+
+% ------------------------------------------------------------
+\section{Testing the Custom Filter}
+\label{sec:filter-testing}
+
+\testing{Add an integration test that verifies:
+\begin{enumerate}
+  \item The \texttt{X-Correlation-ID} header is echoed back in the response.
+  \item An audit log row is persisted for authenticated calls.
+  \item Unauthenticated calls to \texttt{/actuator/health} do not produce
+        audit rows.
+\end{enumerate}}
+
+\begin{lstlisting}[style=javastyle, caption={AuditCorrelationFilter integration test}]
+package tn.sesame.smartTourism;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.test.web.servlet.MockMvc;
+import tn.sesame.smartTourism.Repositories.AuditLogRepository;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+class AuditCorrelationFilterTest {
+
+    @Autowired MockMvc          mockMvc;
+    @Autowired AuditLogRepository auditLogRepository;
+
+    @Test
+    void correlationIdIsEchoedBack() throws Exception {
+        mockMvc.perform(get("/api/v1/users/me")
+                .header("X-Correlation-ID", "test-corr-001")
+                .with(jwt()
+                    .jwt(j -> j.subject("user-sub-001")
+                               .claim("preferred_username", "alice"))
+                    .authorities(new SimpleGrantedAuthority("ROLE_TOURIST"))))
+                .andExpect(header().string("X-Correlation-ID", "test-corr-001"));
+    }
+
+    @Test
+    void auditLogIsPersistedForAuthenticatedCall() throws Exception {
+        long countBefore = auditLogRepository.count();
+
+        mockMvc.perform(get("/api/v1/users/me")
+                .with(jwt()
+                    .jwt(j -> j.subject("user-sub-002")
+                               .claim("preferred_username", "bob"))
+                    .authorities(new SimpleGrantedAuthority("ROLE_TOURIST"))))
+                .andReturn();
+
+        assertThat(auditLogRepository.count()).isGreaterThan(countBefore);
+    }
+
+    @Test
+    void actuatorHealthDoesNotProduceAuditRow() throws Exception {
+        long countBefore = auditLogRepository.count();
+
+        mockMvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk());
+
+        // No audit row: unauthenticated call and outside /api/v1
+        assertThat(auditLogRepository.count()).isEqualTo(countBefore);
+    }
+}
+\end{lstlisting}
+
+\execution{Run the new tests:}
+\begin{lstlisting}[style=bashstyle]
+mvn test -pl smartTourism \
+  -Dtest=AuditCorrelationFilterTest \
+  -Dspring.profiles.active=test
+\end{lstlisting}
+
+\expected{All three tests green.  Check the test output for log lines that
+include the correlation ID, e.g.:
+\texttt{[AUDIT] corr=test-corr-001 sub=alice method=GET path=/api/v1/users/me status=200 duration=47ms}}
+
+% ------------------------------------------------------------
+\section{Troubleshooting Common Filter Issues}
+\label{sec:filter-troubleshooting}
+
+\begin{description}
+  \item[\textbf{Filter fires twice.}]  You have both \texttt{@Component} and an
+        \texttt{addFilterAfter} registration without disabling the
+        \texttt{FilterRegistrationBean}.  Add the \texttt{setEnabled(false)}
+        bean shown in Listing~\ref{lst:audit-filter}.
+
+  \item[\textbf{SecurityContext is empty inside the filter.}]  Your filter is
+        registered \emph{before} \texttt{BearerTokenAuthenticationFilter}.
+        Move it after using \texttt{addFilterAfter(\ldots,
+        BearerTokenAuthenticationFilter.class)}.
+
+  \item[\textbf{Correlation ID not appearing in logs.}]  Check that your
+        \texttt{logback-spring.xml} (or \texttt{application.properties})
+        includes \texttt{\%X\{correlationId\}} in the pattern:
+\begin{lstlisting}[style=propstyle]
+logging.pattern.console=%d{HH:mm:ss} [%X{correlationId}] %-5level %logger{36} - %msg%n
+\end{lstlisting}
+
+  \item[\textbf{NullPointerException on \texttt{response.getStatus()}.}]
+        In some Tomcat versions \texttt{getStatus()} on a
+        \texttt{ContentCachingResponseWrapper} requires the response to be
+        committed.  Ensure \texttt{filterChain.doFilter()} has been called
+        before reading the status.
+
+  \item[\textbf{Audit log inserts cause test failures (DataIntegrityViolation).}]
+        The \texttt{AuditLog} entity may require a non-null \texttt{user}
+        foreign key.  During tests the user row may not exist.  Either
+        make the \texttt{user} relationship nullable for the filter path, or
+        store only the \texttt{userSub} string without a FK constraint.
+\end{description}
+
+% ------------------------------------------------------------
+\section{Advanced: Chaining Multiple Filters}
+\label{sec:multiple-filters}
+
+As the Smart Tourism platform grows, you may add more filters.  Good practice:
+
+\begin{itemize}
+  \item \textbf{Rate-limiting filter:}  Register \emph{before}
+        \texttt{BearerTokenAuthenticationFilter} so unauthenticated flood
+        requests are dropped cheaply.
+  \item \textbf{Request-body logging filter:}  Register after
+        \texttt{AuthorizationFilter} to avoid logging bodies of requests that
+        were rejected.
+  \item \textbf{Response encryption filter:}  Wrap the response output stream
+        after the full chain has executed.
+\end{itemize}
+
+\begin{lstlisting}[style=javastyle, caption={Registering multiple ordered custom filters}]
+return http
+    // ... (csrf, session, authorizeHttpRequests, oauth2ResourceServer)
+
+    // Rate limiter runs early -- before auth so bots are dropped cheaply
+    .addFilterBefore(rateLimitFilter, BearerTokenAuthenticationFilter.class)
+
+    // Audit/correlation runs after auth -- so we know who the caller is
+    .addFilterAfter(auditCorrelationFilter, BearerTokenAuthenticationFilter.class)
+
+    .build();
+\end{lstlisting}
+
+% ------------------------------------------------------------
+\section{Summary}
+\label{sec:ch06-summary}
+
+\begin{itemize}
+  \item Spring Security processes requests through an ordered filter chain;
+        each filter has a fixed integer position within the chain.
+  \item \texttt{BearerTokenAuthenticationFilter} (position~1100) verifies the
+        JWT and populates the \texttt{SecurityContext}.
+  \item \texttt{OncePerRequestFilter} is the correct base class for custom
+        security filters: it fires exactly once per request regardless of
+        internal dispatches.
+  \item \texttt{AuditCorrelationFilter} provides two services --- MDC-based
+        correlation ID propagation and persistent audit log entries --- without
+        impacting normal request handling.
+  \item Registering a \texttt{@Component} filter via \texttt{addFilterAfter}
+        requires a \texttt{FilterRegistrationBean} with \texttt{setEnabled(false)}
+        to prevent double firing.
+  \item MDC \emph{must} be cleared in a \texttt{finally} block to prevent
+        correlation ID leakage across pooled threads.
+\end{itemize}
+
+\tipBox{%
+  This chapter concludes the core security tutorial.  The Smart Tourism security
+  layer now covers: JWT verification (Keycloak resource server), URL-pattern
+  authorisation, method-level authorisation with role hierarchy, ownership-based
+  BOLA protection, and cross-cutting audit/correlation filters.  The
+  recommended next step is to integrate Spring Security Test
+  (\texttt{@WithMockJwt} / \texttt{SecurityMockMvcRequestPostProcessors.jwt()})
+  into the full controller test suite for each \texttt{/api/v1} endpoint.}

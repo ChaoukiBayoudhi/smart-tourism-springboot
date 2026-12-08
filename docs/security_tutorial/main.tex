@@ -1,0 +1,94 @@
+\documentclass[11pt,a4paper,openany]{book}
+
+\input{preamble.tex}
+
+\begin{document}
+
+% ============================================================================
+% COVER
+% ============================================================================
+\begin{titlepage}
+\centering
+\vspace*{1.2cm}
+{\Large\color{sesameSlate} SESAME University --- Academic Year 2026--2027}\\[0.4cm]
+{\large Course: Secure Software Development \& Enterprise Architecture}\\[1.2cm]
+{\color{sesameNavy}\rule{\textwidth}{1.5pt}}\\[0.6cm]
+{\Huge\bfseries\color{sesameNavy} Spring Boot Security}\\[0.35cm]
+{\LARGE\bfseries\color{sesameBlue} Complete Teaching Guide}\\[0.55cm]
+{\Large\color{sesameSlate} Securing the Smart Tourism Platform}\\[0.35cm]
+{\large Spring Boot \bootver\ $\cdot$ Java \javaver\ LTS $\cdot$ Keycloak \kcver}\\[0.6cm]
+{\color{sesameNavy}\rule{\textwidth}{1.5pt}}\\[1.0cm]
+\begin{tcolorbox}[colback=sesameLight,colframe=sesameBlue,arc=2pt]
+\centering
+A progressive, beginner-friendly tutorial that transforms the existing\\
+\textbf{Smart Tourism} Maven project into a properly secured\\
+stateless OAuth2 Resource Server --- aligned with Lab~1 policy.
+\end{tcolorbox}
+\vfill
+{\large Chaouki Bayoudhi}\\[0.2cm]
+{\small Based on the verified project under \texttt{smartTourism/}}\\[0.4cm]
+{\small December 2026}
+\end{titlepage}
+
+\frontmatter
+\tableofcontents
+\listoffigures
+\listoftables
+
+\chapter*{How to Use This Guide}
+\addcontentsline{toc}{chapter}{How to Use This Guide}
+
+This guide is written for students who already understand basic Spring Boot
+(controllers, services, repositories, JPA) but have little or no experience
+with Spring Security, JWT, or OAuth~2.0.
+
+\begin{conceptBoxEnv}{Lab policy (binding)}
+Lab~1 \emph{prohibits} homemade authentication servers and local minting of
+access tokens. \textbf{Keycloak~\kcver} is the Identity Provider and Authorization
+Server. Spring Boot acts as a \textbf{stateless OAuth2 Resource Server}.
+Chapters that explain homemade JWT issuance do so only as a pedagogical
+contrast and are clearly marked as \textbf{not acceptable for Lab submission}.
+\end{conceptBoxEnv}
+
+\begin{tipBoxEnv}{Project facts used throughout}
+\begin{itemize}[leftmargin=*]
+  \item Package root: \projpkg
+  \item Build: Maven (\texttt{pom.xml}), Spring Boot \bootver, Java \javaver
+  \item Security: \texttt{SecurityConfig}, \texttt{KeycloakJwtAuthenticationConverter},
+        \texttt{OwnershipGuardService}, CORS, ProblemDetail handler
+  \item Controllers under \texttt{/api/v1}: destinations, hotels, bookings, users, admin
+  \item Auth model: Keycloak-issued JWTs only (no homemade token minting)
+\end{itemize}
+Always verify against source files under \texttt{smartTourism/src} and
+\texttt{docs/context.md}.
+\end{tipBoxEnv}
+
+\mainmatter
+
+\input{chapters/ch01_introduction.tex}
+\input{chapters/ch02_spring_security_architecture.tex}
+\input{chapters/ch03_security_configuration.tex}
+\input{chapters/ch04_user_management.tex}
+\input{chapters/ch05_roles_permissions.tex}
+\input{chapters/ch06_security_filters.tex}
+\input{chapters/ch07_jwt_authentication.tex}
+\input{chapters/ch08_oauth2_oidc.tex}
+\input{chapters/ch09_sensitive_configuration.tex}
+\input{chapters/ch10_web_security.tex}
+\input{chapters/ch11_complete_architecture.tex}
+\input{chapters/ch12_testing_validation.tex}
+
+\backmatter
+\printbibliography[title={Bibliography and Technical References}]
+
+\appendix
+\chapter{Compilation and Repository Notes}
+The LaTeX sources live in \texttt{docs/security\_tutorial/}.
+Compile with:
+\begin{lstlisting}[style=bashstyle]
+cd docs/security_tutorial
+latexmk -pdf -interaction=nonstopmode main.tex
+\end{lstlisting}
+The PDF is copied to \texttt{output/Spring\_Boot\_Security\_Complete\_Guide.pdf}.
+
+\end{document}

@@ -39,8 +39,8 @@ public class OwnershipGuardService {
             return false;
         }
         return tripRepository.findById(tripId)
-                .map(trip -> trip.getTourist() != null
-                        && jwt.getSubject().equals(trip.getTourist().getId().toString()))
+                .map(trip -> trip.getTourist() != null && ownsTourist(trip.getTourist().getKeycloakSub(),
+                        trip.getTourist().getId(), jwt.getSubject()))
                 .orElse(false);
     }
 
@@ -50,8 +50,8 @@ public class OwnershipGuardService {
             return false;
         }
         return bookingRepository.findById(bookingId)
-                .map(booking -> booking.getTourist() != null
-                        && jwt.getSubject().equals(booking.getTourist().getId().toString()))
+                .map(booking -> booking.getTourist() != null && ownsTourist(booking.getTourist().getKeycloakSub(),
+                        booking.getTourist().getId(), jwt.getSubject()))
                 .orElse(false);
     }
 
@@ -61,9 +61,19 @@ public class OwnershipGuardService {
             return false;
         }
         return reviewRepository.findById(reviewId)
-                .map(review -> review.getTourist() != null
-                        && jwt.getSubject().equals(review.getTourist().getId().toString()))
+                .map(review -> review.getTourist() != null && ownsTourist(review.getTourist().getKeycloakSub(),
+                        review.getTourist().getId(), jwt.getSubject()))
                 .orElse(false);
+    }
+
+    private boolean ownsTourist(String keycloakSub, UUID touristId, String jwtSub) {
+        if (jwtSub == null) {
+            return false;
+        }
+        if (keycloakSub != null && jwtSub.equals(keycloakSub)) {
+            return true;
+        }
+        return touristId != null && jwtSub.equals(touristId.toString());
     }
 
     private Jwt extractJwt(Authentication authentication) {

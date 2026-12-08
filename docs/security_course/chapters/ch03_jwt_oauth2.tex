@@ -1,0 +1,279 @@
+%% ============================================================
+%% Chapter 3: JWT & OAuth2
+%% ============================================================
+\section{JWT \& OAuth2}
+
+\begin{frame}{OAuth2 Authorization Framework}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{Four roles in OAuth2 (RFC 6749):}
+      \begin{enumerate}
+        \item \textbf{Resource Owner} -- the end user (tourist, manager)
+        \item \textbf{Authorization Server} -- Keycloak 26
+        \item \textbf{Resource Server} -- \textit{our} Smart Tourism API
+        \item \textbf{Client} -- mobile app, React frontend
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{block}{Our Role}
+        Smart Tourism API is the \textbf{Resource Server}.\\[4pt]
+        It \textit{trusts} tokens issued by Keycloak and
+        \textit{never} issues them itself.
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{OAuth2 Authorization Code Flow (Simplified)}
+  \centering
+  \begin{tikzpicture}[
+    act/.style={rectangle,draw=SesameBlue,
+                fill=SesameLightBlue!15,rounded corners=2pt,
+                text width=2.3cm,align=center,
+                minimum height=0.7cm,font=\scriptsize\bfseries},
+    arr/.style={-Stealth,SesameBlue,thick,font=\tiny}
+  ]
+    \node[act] (user) {User / Client};
+    \node[act,right=2cm of user] (kc) {Keycloak 26\\(Auth Server)};
+    \node[act,right=2cm of kc]   (api) {Smart Tourism\\API (Resource)};
+
+    \draw[arr] (user.east) -- node[above]{Login + scopes} (kc.west);
+    \draw[arr] (kc.east)   -- node[above]{access\_token (JWT)} (api.west);
+    \draw[arr] (user.north) .. controls +(0,0.9) and +(0,0.9)
+                            .. node[above]{\texttt{Authorization: Bearer <jwt>}} (api.north);
+  \end{tikzpicture}
+  \vspace{6pt}
+  \begin{KeyConcept}{Stateless Verification}
+    The Resource Server verifies the JWT \textbf{locally} using
+    Keycloak's public keys (JWKS endpoint). No network call
+    to Keycloak per request.
+  \end{KeyConcept}
+\end{frame}
+
+\begin{frame}{JWT: Three Parts}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      A JWT is \texttt{Base64Url(header).Base64Url(payload).signature}\\[8pt]
+      \begin{itemize}
+        \item \textbf{Header} -- algorithm (\texttt{RS256}),
+              key ID (\texttt{kid})
+        \item \textbf{Payload} -- claims (sub, iss, aud, exp, roles)
+        \item \textbf{Signature} -- RSA/ECDSA over header + payload
+      \end{itemize}
+      \vspace{6pt}
+      The signature ensures the token was issued by
+      \textbf{Keycloak} and has not been tampered with.
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{exampleblock}{Structure}
+        \scriptsize
+        \texttt{\textcolor{SesameRed}{eyJhbGciOiJSUzI1NiJ9}}\\
+        \texttt{.}\\
+        \texttt{\textcolor{SesameBlue}{eyJzdWIiOiJhbGljZSIs...}}\\
+        \texttt{.}\\
+        \texttt{\textcolor{SesameGreen!60!black}{SflKxwRJSMeKKF2QT...}}
+      \end{exampleblock}
+      \vspace{4pt}
+      \scriptsize
+      \textcolor{SesameRed}{Header} \textbullet{}
+      \textcolor{SesameBlue}{Payload} \textbullet{}
+      \textcolor{SesameGreen!60!black}{Signature}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{JWT Header}
+  \begin{columns}
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[style=JsonStyle,title={Decoded Header}]
+{
+  "alg": "RS256",
+  "typ": "JWT",
+  "kid": "abc123-keycloak-key"
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \item \texttt{alg}: \texttt{RS256} -- RSA with SHA-256
+        \item \texttt{kid}: Key ID -- selects which public key
+              from Keycloak's JWKS to use for verification
+        \item \texttt{NimbusJwtDecoder} automatically fetches
+              the matching key from the JWKS endpoint
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{JWT Payload -- Standard Claims}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+\begin{lstlisting}[style=JsonStyle,title={Standard Claims (RFC 7519)}]
+{
+  "sub": "d4e5f6a7-...",
+  "iss": "http://keycloak:8080/realms/smart-tourism",
+  "aud": ["smart-tourism-api"],
+  "exp": 1704067200,
+  "iat": 1704060000,
+  "jti": "unique-token-id"
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{itemize}
+        \item \texttt{sub}: Subject -- \textbf{Keycloak user UUID}
+              (stored as \texttt{User.keycloakSub})
+        \item \texttt{iss}: Issuer -- must match
+              \texttt{app.security.expected-issuer}
+        \item \texttt{aud}: Audience -- must contain
+              \texttt{app.security.expected-audience}
+        \item \texttt{exp}: Expiry -- validated automatically
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Keycloak Token -- Role Claims}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+\begin{lstlisting}[style=JsonStyle,title={Keycloak-specific claims}]
+{
+  "preferred_username": "alice",
+  "realm_access": {
+    "roles": [
+      "TOURIST",
+      "offline_access",
+      "uma_authorization"
+    ]
+  },
+  "resource_access": {
+    "smart-tourism-api": {
+      "roles": ["booking-read"]
+    }
+  }
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{block}{Role Mapping}
+        \texttt{KeycloakJwtAuthenticationConverter}\\
+        reads \texttt{realm\_access.roles} and\\
+        prefixes them: \texttt{ROLE\_TOURIST}
+      \end{block}
+      \vspace{6pt}
+      \begin{block}{Principal Name}
+        \texttt{preferred\_username} is used as the
+        principal name (not \texttt{sub}).
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{JWT Validation Pipeline}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      \texttt{NimbusJwtDecoder} with
+      \texttt{DelegatingOAuth2TokenValidator}:
+      \begin{enumerate}
+        \item \textbf{Signature} -- verify RSA-256 using JWKS keys
+        \item \textbf{Expiry} -- \texttt{exp} $>$ now
+        \item \textbf{Not-before} -- \texttt{nbf} $\leq$ now
+        \item \textbf{Issuer} -- \texttt{iss} matches
+              \texttt{expected-issuer}
+        \item \textbf{Audience} -- \texttt{aud} contains
+              \texttt{expected-audience}
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{SecurityWarning}{Token Validation Order}
+        Steps 1--5 must \textbf{all} pass. If any validator fails,
+        Spring Security returns \textbf{401 Unauthorized}.
+        Never skip audience validation -- it prevents
+        token reuse across services.
+      \end{SecurityWarning}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{JWKS: Remote Public Key Verification}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      Keycloak exposes a \textbf{JWKS endpoint}:
+      \begin{itemize}
+        \item \url{.../realms/smart-tourism/protocol/openid-connect/certs}
+        \item Contains RSA public keys (\texttt{n}, \texttt{e})
+        \item Keys are cached locally by \texttt{NimbusJwtDecoder}
+        \item Rotated periodically by Keycloak
+      \end{itemize}
+      \vspace{6pt}
+      Configured via:
+      \texttt{spring.security.oauth2.resourceserver.jwt.jwk-set-uri}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{PracticalExample}{JWKS Fetch}
+        \scriptsize
+        On first request (or key rotation),
+        \texttt{NimbusJwtDecoder} fetches the JWKS
+        endpoint and caches the public keys.\\[4pt]
+        No private key is ever shared with the
+        Resource Server.
+      \end{PracticalExample}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{FORBIDDEN -- Do Not Mint Tokens Locally}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      \begin{SecurityWarning}{Strictly Forbidden in This Course}
+        Creating JWTs inside the Spring Boot application
+        for use as access tokens is \textbf{forbidden}.\\[6pt]
+        \textbf{Why it is dangerous:}
+        \begin{itemize}
+          \item You become your own Authorization Server
+          \item No single point of key rotation
+          \item Breaks Keycloak audit trail
+          \item Bypasses MFA, session management, revocation
+        \end{itemize}
+      \end{SecurityWarning}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{alertblock}{Educational Contrast Only}
+        \scriptsize
+        Some tutorials show:\\
+        \texttt{Jwts.builder()\\
+          .subject("alice")\\
+          .signWith(key)\\
+          .compact();}\\[6pt]
+        \textbf{Do not do this for access tokens.}\\
+        Use Keycloak exclusively.
+      \end{alertblock}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{JWT Best Practices}
+  \begin{columns}
+    \begin{column}{0.48\textwidth}
+      \textbf{Do:}
+      \begin{itemize}
+        \item Validate \texttt{iss}, \texttt{aud}, \texttt{exp}
+        \item Use \texttt{RS256} or \texttt{ES256} (asymmetric)
+        \item Keep tokens short-lived (15 min access)
+        \item Use refresh tokens for long sessions
+        \item Store tokens in \texttt{HttpOnly} cookies (web)
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Don't:}
+      \begin{itemize}
+        \item Never use \texttt{alg: none}
+        \item Never store sensitive data in JWT payload
+              (it is Base64, not encrypted)
+        \item Never use \texttt{HS256} with a shared secret
+              in multi-service systems
+        \item Never skip audience validation
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}

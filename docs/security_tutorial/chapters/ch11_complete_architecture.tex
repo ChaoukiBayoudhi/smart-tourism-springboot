@@ -1,0 +1,386 @@
+% ============================================================================
+% Chapter 11 --- Complete Security Architecture
+% Smart Tourism --- Spring Boot \bootver\ Security Guide
+% ============================================================================
+
+\chapter{Complete Security Architecture}
+\label{ch:architecture}
+
+\begin{conceptBoxEnv}{Chapter Objectives}
+\begin{itemize}[leftmargin=*]
+  \item Visualize the end-to-end security architecture of Smart Tourism.
+  \item Map every security component to its layer and responsibility.
+  \item Understand the relationship between standalone JWT usage and the
+        Keycloak-based architecture --- and why Keycloak wins for this project.
+  \item Document the complete package structure for security-related classes.
+  \item Provide a final architecture checklist for lab submission.
+\end{itemize}
+\end{conceptBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Architecture Overview}
+% -------------------------------------------------------------------------
+
+The Smart Tourism security architecture follows the \emph{Defence in Depth}
+principle: multiple independent layers each provide a partial guarantee,
+so that defeating any single layer does not compromise the entire system.
+
+\begin{tikzpicture}[
+  node distance=0.6cm and 0.5cm,
+  layer/.style={draw=sesameNavy, fill=sesameLight, rounded corners=4pt,
+                minimum width=12cm, minimum height=0.9cm, align=center,
+                font=\small\bfseries},
+  infra/.style={draw=sesameTeal, fill=sesameTealBg, rounded corners=4pt,
+                minimum width=5.5cm, minimum height=0.9cm, align=center,
+                font=\small\bfseries},
+  label/.style={font=\tiny\itshape, color=sesameSlate, text width=3cm, align=right}
+]
+
+\node[layer] (l1) {L1 --- TLS / HTTPS (network transport encryption)};
+\node[layer, below=of l1] (l2) {L2 --- Reverse Proxy (Nginx rate limit, header injection)};
+\node[layer, below=of l2] (l3) {L3 --- CORS + Security Headers (browser policy)};
+\node[layer, below=of l3] (l4) {L4 --- BearerTokenAuthenticationFilter (JWT extraction)};
+\node[layer, below=of l4] (l5) {L5 --- NimbusJwtDecoder + IssuerValidator + AudienceValidator};
+\node[layer, below=of l5] (l6) {L6 --- KeycloakJwtAuthenticationConverter (roles -> GrantedAuthority)};
+\node[layer, below=of l6] (l7) {L7 --- SecurityFilterChain authorizeHttpRequests rules};
+\node[layer, below=of l7] (l8) {L8 --- @PreAuthorize / @PostAuthorize (method security)};
+\node[layer, below=of l8] (l9) {L9 --- OwnershipGuardService (BOLA / object-level authorization)};
+\node[layer, below=of l9] (l10){L10 --- Bean Validation + DTO mapping (input validation)};
+\node[layer, below=of l10](l11){L11 --- JPA Parameterized Queries (SQLi prevention)};
+
+\node[right=0.3cm of l1,  label] {Infrastructure};
+\node[right=0.3cm of l5,  label] {Spring Security};
+\node[right=0.3cm of l9,  label] {Business Logic};
+\node[right=0.3cm of l11, label] {Persistence};
+\end{tikzpicture}
+
+% -------------------------------------------------------------------------
+\section{Component Interaction Diagram}
+% -------------------------------------------------------------------------
+
+\begin{tikzpicture}[
+  node distance=1.3cm and 1.8cm,
+  ext/.style={draw=sesameAmber, fill=sesameAmberBg, rounded corners=4pt,
+              minimum width=2.5cm, minimum height=1.0cm, align=center,
+              font=\scriptsize\bfseries},
+  svc/.style={draw=sesameNavy, fill=sesameLight, rounded corners=4pt,
+              minimum width=2.5cm, minimum height=1.0cm, align=center,
+              font=\scriptsize\bfseries},
+  sec/.style={draw=sesameTeal, fill=sesameTealBg, rounded corners=4pt,
+              minimum width=2.5cm, minimum height=1.0cm, align=center,
+              font=\scriptsize\bfseries},
+  db/.style={draw=sesameCrimson, fill=sesameCrimsonBg, rounded corners=4pt,
+             minimum width=2.5cm, minimum height=1.0cm, align=center,
+             font=\scriptsize\bfseries},
+  arr/.style={-{Stealth}, thick, color=sesameBlue},
+  dasharr/.style={-{Stealth}, dashed, color=sesameSlate},
+  note/.style={font=\tiny\itshape, color=sesameSlate}
+]
+
+% Row 1 --- Clients
+\node[ext] (mobile)  {Mobile App};
+\node[ext, right=1.6cm of mobile] (spa) {React SPA};
+\node[ext, right=1.6cm of spa]    (svc_ext) {Ext. Service};
+
+% Row 2 --- Keycloak
+\node[sec, below=1.5cm of spa] (kc) {Keycloak :8080\\smart-tourism realm};
+
+% Row 3 --- Spring Boot
+\node[svc, below=1.5cm of mobile] (filter) {SecurityFilterChain};
+\node[svc, right=1.6cm of filter] (ctrl)   {Controllers};
+\node[svc, right=1.6cm of ctrl]   (service){Services + Guard};
+
+% Row 4 --- Persistence
+\node[db, below=1.5cm of ctrl] (db) {PostgreSQL};
+
+% Arrows
+\draw[arr] (mobile.south)  -- ++(0,-0.4) -| (kc.north);
+\draw[arr] (spa.south)     -- (kc.north);
+\draw[arr] (svc_ext.south) -- ++(0,-0.4) -| (kc.north);
+
+\draw[arr] (kc.west)       -- node[above,note]{JWT} (filter.north east);
+\draw[arr] (mobile.south)  -- ++(0,-1.6) -- node[above,note]{Bearer} (filter.north);
+\draw[arr] (spa.south)     -- ++(0,-1.6) -| (filter.north east);
+
+\draw[arr] (filter.east)   -- node[above,note]{authenticated\\request} (ctrl.west);
+\draw[arr] (ctrl.east)     -- (service.west);
+\draw[arr] (service.south) -- (db.north east);
+\draw[arr] (ctrl.south)    -- (db.north);
+
+\draw[dasharr] (kc.south)  -- ++(0,-0.5) -| node[near start,left,note]{JWK Set} (filter.south);
+\end{tikzpicture}
+
+% -------------------------------------------------------------------------
+\section{Complete Package Structure}
+% -------------------------------------------------------------------------
+
+\begin{lstlisting}[style=javastyle,language={},caption={Smart Tourism security package layout}]
+tn.sesame.smartTourism/
++-- SmartTourismApplication.java
+|
++-- config/
+|   +-- CorsConfig.java
+|
++-- security/
+|   +-- SecurityConfig.java
+|   +-- KeycloakJwtAuthenticationConverter.java
+|   +-- OwnershipGuardService.java
+|
++-- web/
+|   +-- DestinationController.java
+|   +-- AccommodationController.java
+|   +-- BookingController.java
+|   +-- UserController.java
+|   +-- AdminController.java
+|
++-- Services/
+|   +-- DestinationService.java
+|   +-- AccommodationService.java
+|   +-- BookingService.java
+|   +-- UserService.java
+|
++-- exception/
+|   +-- GlobalExceptionHandler.java
+|
++-- mapper/
++-- Entities/
++-- Repositories/
++-- dto/
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{The Keycloak vs.\ Standalone JWT Decision}
+% -------------------------------------------------------------------------
+
+\subsection{Standalone JWT (Educational Reference)}
+
+A purely standalone JWT setup requires the application to:
+\begin{enumerate}[leftmargin=*]
+  \item Implement a \texttt{/auth/login} endpoint that accepts credentials.
+  \item Verify credentials against a local user store.
+  \item Mint and sign JWTs with its own private key.
+  \item Manage key rotation.
+  \item Handle refresh tokens, session invalidation, brute-force protection,
+        and all other IdP concerns.
+\end{enumerate}
+
+This is a significant amount of security-critical code that must be
+implemented correctly from scratch.
+
+\subsection{Keycloak-Based Architecture}
+
+Keycloak provides all of the above, plus:
+\begin{itemize}[leftmargin=*]
+  \item MFA (TOTP, WebAuthn).
+  \item Social login (Google, GitHub, \ldots).
+  \item Automatic key rotation (new RSA keys on a configurable schedule).
+  \item Admin console for managing users, roles, and clients.
+  \item Brute-force protection baked in.
+  \item Standards compliance: OAuth~2.0, OIDC, SCIM, SAML~2.0.
+  \item Regular security updates from the Red Hat / Keycloak team.
+\end{itemize}
+
+\begin{tipBoxEnv}{Keycloak Wins --- Every Time for This Project}
+The Smart Tourism architecture delegates \emph{everything authentication}
+to Keycloak. Spring Boot only validates the JWT it receives. This reduces
+the attack surface dramatically: there is no login endpoint to attack,
+no credential storage to breach in Spring Boot, and no homemade
+cryptographic code to audit.
+
+\textbf{Lab policy: Keycloak is the Authorization Server. This is not
+optional.}
+\end{tipBoxEnv}
+
+\begin{longtable}{@{}lll@{}}
+\toprule
+\textbf{Concern} & \textbf{Standalone JWT} & \textbf{Keycloak (this project)} \\
+\midrule
+Token issuance      & Custom \texttt{TokenService}      & Keycloak \\
+Key management      & Manual                            & Automatic (Keycloak admin) \\
+Login UI            & Custom HTML form                  & Keycloak theme or SPA redirect \\
+MFA                 & Manual implementation             & Built-in (TOTP, WebAuthn) \\
+Social login        & Manual OAuth2 client              & Built-in connectors \\
+Token revocation    & Manual blacklist                  & Keycloak session management \\
+Security updates    & Developer responsibility          & Upstream releases \\
+Lab compliance      & \textbf{FORBIDDEN}                & \textbf{REQUIRED} \\
+\bottomrule
+\end{longtable}
+
+% -------------------------------------------------------------------------
+\section{Request Lifecycle --- Step by Step}
+% -------------------------------------------------------------------------
+
+The following trace follows a \texttt{GET /api/v1/bookings/42} request from
+a mobile client for a traveler user:
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{TLS termination} --- Nginx decrypts the HTTPS connection and
+        forwards plain HTTP to the Spring Boot container.
+
+  \item \textbf{CORS preflight} --- if the request originates from a browser,
+        the \texttt{OPTIONS} preflight is handled by \texttt{CorsFilter}
+        before any authentication occurs.
+
+  \item \textbf{BearerTokenAuthenticationFilter} --- extracts the value of
+        the \texttt{Authorization: Bearer \ldots} header.
+
+  \item \textbf{NimbusJwtDecoder} --- fetches the JWK Set from Keycloak (from
+        cache) and verifies the JWT signature using the public key matching
+        the \texttt{kid} in the token header.
+
+  \item \textbf{Validators} --- \texttt{issuerValidator} checks \texttt{iss},
+        \texttt{audienceValidator} checks \texttt{aud}, default validators
+        check \texttt{exp} and \texttt{nbf}.
+
+  \item \textbf{KeycloakJwtAuthenticationConverter} --- extracts
+        \texttt{realm\_access.roles}, creates \texttt{GrantedAuthority} objects,
+        and sets a \texttt{JwtAuthenticationToken} in the
+        \texttt{SecurityContextHolder}.
+
+  \item \textbf{authorizeHttpRequests} --- the path \texttt{/api/v1/bookings/**}
+        matches the rule \texttt{.authenticated()}. The request is allowed
+        to proceed.
+
+  \item \textbf{BookingController} --- the method is annotated with
+        \texttt{@PreAuthorize("hasRole('TRAVELER') or hasRole('ADMIN')")}.
+        The traveler's role satisfies this.
+
+  \item \textbf{OwnershipGuardService} --- checks that \texttt{booking.ownerId}
+        equals \texttt{jwt.sub} (the authenticated user). A traveler may
+        only read their own bookings.
+
+  \item \textbf{Response} --- the DTO is serialized to JSON and returned with
+        \texttt{200 OK}.
+\end{enumerate}
+
+If any step fails:
+\begin{itemize}[leftmargin=*]
+  \item Steps 3--6 fail $\Rightarrow$ \texttt{401 Unauthorized}
+  \item Step 7 fails (wrong path rule) $\Rightarrow$ \texttt{403 Forbidden}
+  \item Step 8 fails (wrong role) $\Rightarrow$ \texttt{403 Forbidden}
+  \item Step 9 fails (wrong owner) $\Rightarrow$ \texttt{403 Forbidden} (or \texttt{404} to avoid enumeration)
+\end{itemize}
+
+% -------------------------------------------------------------------------
+\section{Infrastructure Components}
+% -------------------------------------------------------------------------
+
+\subsection{Docker Compose Overview}
+
+\begin{lstlisting}[style=xmlstyle,caption={docker-compose.yml -- service summary}]
+version: "3.9"
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: smarttourism
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0.0
+    command: start-dev
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD}
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/smarttourism
+      KC_DB_USERNAME: ${DB_USER}
+      KC_DB_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+
+  smart-tourism-api:
+    build: .
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_USER: ${DB_USER}
+    ports:
+      - "8081:8081"
+    depends_on:
+      - postgres
+      - keycloak
+
+volumes:
+  pgdata:
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{Architecture Checklist}
+% -------------------------------------------------------------------------
+
+\begin{exerciseBoxEnv}{Final Architecture Verification Checklist}
+Before submitting Lab~1, verify every item:
+
+\textbf{Authentication \& Token Validation}
+\begin{itemize}[leftmargin=*]
+  \item[$\square$] \texttt{NimbusJwtDecoder} configured with
+                   \texttt{jwk-set-uri} (not a hard-coded public key).
+  \item[$\square$] Issuer validator checks
+                   \texttt{http://localhost:8080/realms/smart-tourism}.
+  \item[$\square$] Audience validator checks
+                   \texttt{smart-tourism-api}.
+  \item[$\square$] \texttt{KeycloakJwtAuthenticationConverter} maps realm roles.
+  \item[$\square$] No homemade token minting code exists in the project.
+\end{itemize}
+
+\textbf{Authorization}
+\begin{itemize}[leftmargin=*]
+  \item[$\square$] \texttt{SecurityFilterChain} has explicit URL rules.
+  \item[$\square$] \texttt{@EnableMethodSecurity} is active.
+  \item[$\square$] Sensitive endpoints protected by \texttt{@PreAuthorize}.
+  \item[$\square$] \texttt{OwnershipGuardService} prevents BOLA.
+  \item[$\square$] \texttt{RoleHierarchy} defined (ADMIN $>$ GUIDE $>$ TRAVELER).
+\end{itemize}
+
+\textbf{Configuration Security}
+\begin{itemize}[leftmargin=*]
+  \item[$\square$] No passwords committed to Git.
+  \item[$\square$] \texttt{.env} in \texttt{.gitignore}.
+  \item[$\square$] \texttt{.env.example} template committed.
+  \item[$\square$] Profile separation: dev / prod properties files.
+\end{itemize}
+
+\textbf{Web Security}
+\begin{itemize}[leftmargin=*]
+  \item[$\square$] CSRF disabled (stateless bearer API).
+  \item[$\square$] Session policy: \texttt{STATELESS}.
+  \item[$\square$] CORS configured for known origins only.
+  \item[$\square$] Security headers present.
+\end{itemize}
+
+\textbf{Testing}
+\begin{itemize}[leftmargin=*]
+  \item[$\square$] \texttt{SecurityConfigurationTests} passes all assertions.
+  \item[$\square$] \texttt{401} tested (no token).
+  \item[$\square$] \texttt{403} tested (wrong role).
+  \item[$\square$] BOLA test: user cannot access another user's resource.
+\end{itemize}
+\end{exerciseBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Summary}
+% -------------------------------------------------------------------------
+
+The Smart Tourism security architecture is a layered, stateless system where:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Keycloak} handles all authentication, token issuance, and
+        identity management.
+  \item \textbf{Spring Security} validates JWTs, enforces authorization rules,
+        and translates token claims to Spring's authority model.
+  \item \textbf{Business-layer guards} enforce object-level (BOLA) rules
+        that cannot be expressed in URL patterns.
+  \item \textbf{Infrastructure} (TLS, CORS, headers, rate limiting) provides
+        the perimeter defence.
+\end{itemize}
+
+Each chapter of this guide has contributed one or more layers of this
+architecture. The next and final chapter validates the complete system
+through automated tests.

@@ -1,0 +1,648 @@
+% ============================================================================
+% Chapter 12 --- Testing and Validation
+% Smart Tourism --- Spring Boot \bootver\ Security Guide
+% ============================================================================
+
+\chapter{Testing and Validation of Security Controls}
+\label{ch:testing}
+
+\begin{conceptBoxEnv}{Chapter Objectives}
+\begin{itemize}[leftmargin=*]
+  \item Understand the three levels of security testing:
+        unit, slice (MockMvc), and integration.
+  \item Use \texttt{@WithMockUser} and the \texttt{jwt()} request post-processor
+        correctly for different scenarios.
+  \item Write tests that verify \texttt{401}, \texttt{403}, and
+        \texttt{200} responses for each access rule.
+  \item Test expired tokens, wrong-audience tokens, and wrong-role scenarios.
+  \item Align new tests with the existing \texttt{SecurityConfigurationTests}.
+  \item Use the final verification checklist before lab submission.
+\end{itemize}
+\end{conceptBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Testing Strategy Overview}
+% -------------------------------------------------------------------------
+
+\begin{longtable}{@{}llll@{}}
+\toprule
+\textbf{Level} & \textbf{Tool} & \textbf{What it tests} & \textbf{Spring context} \\
+\midrule
+Unit            & JUnit 5 / Mockito   & Converter, Guard logic     & None (plain Java) \\
+Web slice       & MockMvc             & Filter chain, URL rules    & \texttt{@WebMvcTest} \\
+Integration     & MockMvc + Testcontainers & Full context + DB   & \texttt{@SpringBootTest} \\
+\bottomrule
+\end{longtable}
+
+For security testing of Spring MVC, the \textbf{web slice} level provides
+the best balance of speed and coverage: the full \texttt{SecurityFilterChain}
+is active but the database and Keycloak are mocked.
+
+% -------------------------------------------------------------------------
+\section{HTTP Status Code Reference}
+% -------------------------------------------------------------------------
+
+Before writing tests, we must understand what each status code means in the
+security context:
+
+\begin{longtable}{@{}llp{7.5cm}@{}}
+\toprule
+\textbf{Code} & \textbf{Name} & \textbf{When Spring Security returns it} \\
+\midrule
+200 & OK           & Request succeeds; authenticated and authorized. \\
+201 & Created      & Resource created; authenticated and authorized. \\
+204 & No Content   & Deletion/update succeeded. \\
+400 & Bad Request  & Input validation failed; malformed request. \\
+401 & Unauthorized & No token, malformed token, expired token, bad signature,
+                     wrong issuer, wrong audience. The header
+                     \texttt{WWW-Authenticate: Bearer} is included. \\
+403 & Forbidden    & Valid token, but the authenticated user lacks the
+                     required role or fails \texttt{@PreAuthorize}/ownership check. \\
+404 & Not Found    & Resource does not exist \emph{or} intentionally used to
+                     hide existence from unauthorized users (BOLA mitigation). \\
+429 & Too Many     & Rate limit exceeded. \\
+      Requests & & \\
+\bottomrule
+\end{longtable}
+
+\begin{warnBoxEnv}{401 vs.\ 403 --- A Critical Distinction}
+\textbf{401} means ``I don't know who you are'' (missing/invalid token).
+\textbf{403} means ``I know who you are, but you are not allowed'' (valid
+token, insufficient permissions). Returning 403 for an unauthenticated
+request leaks that the endpoint exists. Spring Security returns 401 by
+default when no authentication is present --- this is correct.
+\end{warnBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Dependencies for Security Testing}
+% -------------------------------------------------------------------------
+
+\begin{lstlisting}[style=xmlstyle,caption={pom.xml -- test dependencies}]
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-test</artifactId>
+    <scope>test</scope>
+    <!-- includes JUnit 5, Mockito, AssertJ, MockMvc -->
+</dependency>
+<dependency>
+    <groupId>org.springframework.security</groupId>
+    <artifactId>spring-security-test</artifactId>
+    <scope>test</scope>
+    <!-- @WithMockUser, SecurityMockMvcRequestPostProcessors.jwt() -->
+</dependency>
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{\texttt{@WithMockUser} --- The Simple Approach}
+% -------------------------------------------------------------------------
+
+\texttt{@WithMockUser} injects a pre-built \texttt{UsernamePasswordAuthenticationToken}
+into the \texttt{SecurityContext}. It is fast and simple, but it does
+\emph{not} simulate a JWT --- it bypasses the JWT filter chain entirely.
+
+\begin{lstlisting}[style=javastyle,caption={Using @WithMockUser for basic role tests}]
+@WebMvcTest(AttractionController.class)
+@Import(SecurityConfig.class)
+class AttractionControllerTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockitoBean
+    private AttractionService attractionService;
+
+    @Test
+    @WithMockUser(roles = "TRAVELER")
+    void getAttractions_asTraveler_returns200() throws Exception {
+        given(attractionService.findAll()).willReturn(List.of());
+        mockMvc.perform(get("/api/v1/attractions"))
+            .andExpect(status().isOk());
+    }
+
+    @Test
+    @WithMockUser(roles = "GUEST")
+    void createAttraction_asGuest_returns403() throws Exception {
+        mockMvc.perform(post("/api/v1/attractions")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Carthage\"}"))
+            .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void getAttractions_noToken_returns401() throws Exception {
+        mockMvc.perform(get("/api/v1/attractions"))
+            .andExpect(status().isUnauthorized());
+    }
+}
+\end{lstlisting}
+
+\begin{mistakeBoxEnv}{When NOT to Use @WithMockUser}
+\texttt{@WithMockUser} does not test the JWT decoding pipeline. For tests
+that must verify JWT claim extraction (e.g., does the converter correctly
+map \texttt{realm\_access.roles}?), use the \texttt{jwt()} post-processor
+instead (see Section~\ref{sec:jwt_postprocessor}).
+\end{mistakeBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{The \texttt{jwt()} Request Post-Processor}
+\label{sec:jwt_postprocessor}
+% -------------------------------------------------------------------------
+
+The \texttt{SecurityMockMvcRequestPostProcessors.jwt()} post-processor
+creates a mock \texttt{JwtAuthenticationToken} with custom claims, allowing
+tests to simulate a fully decoded Keycloak JWT without a real Keycloak
+server.
+
+\begin{lstlisting}[style=javastyle,caption={Imports for jwt() post-processor}]
+import static org.springframework.security.test.web.servlet.request
+    .SecurityMockMvcRequestPostProcessors.jwt;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+\end{lstlisting}
+
+\begin{lstlisting}[style=javastyle,caption={jwt() post-processor -- building a Keycloak-like JWT mock}]
+private static RequestPostProcessor travelerJwt() {
+    return jwt()
+        .jwt(builder -> builder
+            .subject("user-uuid-alice")
+            .issuer("http://localhost:8080/realms/smart-tourism")
+            .audience(List.of("smart-tourism-api"))
+            .claim("preferred_username", "alice")
+            .claim("realm_access",
+                   Map.of("roles", List.of("ROLE_TRAVELER")))
+            .expiresAt(Instant.now().plusSeconds(300))
+        )
+        .authorities(new SimpleGrantedAuthority("ROLE_TRAVELER"));
+}
+
+private static RequestPostProcessor adminJwt() {
+    return jwt()
+        .jwt(builder -> builder
+            .subject("user-uuid-admin")
+            .issuer("http://localhost:8080/realms/smart-tourism")
+            .audience(List.of("smart-tourism-api"))
+            .claim("preferred_username", "admin")
+            .claim("realm_access",
+                   Map.of("roles", List.of("ROLE_ADMIN", "ROLE_TRAVELER")))
+            .expiresAt(Instant.now().plusSeconds(300))
+        )
+        .authorities(
+            new SimpleGrantedAuthority("ROLE_ADMIN"),
+            new SimpleGrantedAuthority("ROLE_TRAVELER"));
+}
+\end{lstlisting}
+
+\begin{lstlisting}[style=javastyle,caption={Using jwt() in a MockMvc test}]
+@Test
+void createAttraction_asAdmin_returns201() throws Exception {
+    given(attractionService.create(any())).willReturn(sampleAttractionDto());
+
+    mockMvc.perform(post("/api/v1/attractions")
+            .with(adminJwt())
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {
+                  "name": "Amphitheatre of El Djem",
+                  "city": "Mahdia",
+                  "price": 12.00
+                }
+                """))
+        .andExpect(status().isCreated())
+        .andExpect(header().exists("Location"));
+}
+
+@Test
+void createAttraction_asTraveler_returns403() throws Exception {
+    mockMvc.perform(post("/api/v1/attractions")
+            .with(travelerJwt())
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"name\":\"test\"}"))
+        .andExpect(status().isForbidden());
+}
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{Testing Expired and Invalid Tokens}
+% -------------------------------------------------------------------------
+
+\begin{lstlisting}[style=javastyle,caption={Test: expired token returns 401}]
+@Test
+void request_withExpiredToken_returns401() throws Exception {
+    // jwt() with a past expiry simulates an expired token
+    RequestPostProcessor expiredJwt = jwt()
+        .jwt(builder -> builder
+            .subject("user-uuid-alice")
+            .issuer("http://localhost:8080/realms/smart-tourism")
+            .audience(List.of("smart-tourism-api"))
+            .expiresAt(Instant.now().minusSeconds(60))  // already expired
+        )
+        .authorities(new SimpleGrantedAuthority("ROLE_TRAVELER"));
+
+    mockMvc.perform(get("/api/v1/attractions").with(expiredJwt))
+        .andExpect(status().isUnauthorized());
+}
+\end{lstlisting}
+
+\begin{lstlisting}[style=javastyle,caption={Test: wrong audience returns 401}]
+@Test
+void request_withWrongAudience_returns401() throws Exception {
+    RequestPostProcessor wrongAudJwt = jwt()
+        .jwt(builder -> builder
+            .subject("user-uuid-alice")
+            .issuer("http://localhost:8080/realms/smart-tourism")
+            .audience(List.of("other-service"))          // wrong audience
+            .expiresAt(Instant.now().plusSeconds(300))
+        )
+        .authorities(new SimpleGrantedAuthority("ROLE_TRAVELER"));
+
+    mockMvc.perform(get("/api/v1/attractions").with(wrongAudJwt))
+        .andExpect(status().isUnauthorized());
+}
+\end{lstlisting}
+
+\begin{lstlisting}[style=javastyle,caption={Test: wrong issuer returns 401}]
+@Test
+void request_withWrongIssuer_returns401() throws Exception {
+    RequestPostProcessor wrongIssJwt = jwt()
+        .jwt(builder -> builder
+            .subject("user-uuid-alice")
+            .issuer("https://evil.example.com")           // rogue issuer
+            .audience(List.of("smart-tourism-api"))
+            .expiresAt(Instant.now().plusSeconds(300))
+        )
+        .authorities(new SimpleGrantedAuthority("ROLE_TRAVELER"));
+
+    mockMvc.perform(get("/api/v1/attractions").with(wrongIssJwt))
+        .andExpect(status().isUnauthorized());
+}
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{The Existing \texttt{SecurityConfigurationTests}}
+% -------------------------------------------------------------------------
+
+The existing \texttt{SecurityConfigurationTests} class already covers:
+\begin{itemize}[leftmargin=*]
+  \item Role hierarchy (ADMIN can do everything TRAVELER can).
+  \item BOLA prevention (a traveler cannot access another traveler's booking).
+\end{itemize}
+
+New tests should complement --- not duplicate --- these. Here is a skeleton that
+mirrors the existing test structure:
+
+\begin{lstlisting}[style=javastyle,caption={SecurityConfigurationTests.java -- full test class}]
+package tn.sesame.smartTourism.security;
+
+import static org.springframework.security.test.web.servlet.request
+    .SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@AutoConfigureMockMvc
+class SecurityConfigurationTests {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    // -----------------------------------------------------------------------
+    // Unauthenticated requests
+    // -----------------------------------------------------------------------
+
+    @Test
+    @DisplayName("No token $\rightarrow$ 401 Unauthorized")
+    void noToken_returns401() throws Exception {
+        mockMvc.perform(get("/api/v1/attractions"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(header().string("WWW-Authenticate",
+                       containsString("Bearer")));
+    }
+
+    // -----------------------------------------------------------------------
+    // Role-based access
+    // -----------------------------------------------------------------------
+
+    @Test
+    @DisplayName("TRAVELER reads attractions $\rightarrow$ 200")
+    void traveler_canReadAttractions() throws Exception {
+        mockMvc.perform(get("/api/v1/attractions").with(travelerJwt()))
+            .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("TRAVELER cannot POST to admin endpoint $\rightarrow$ 403")
+    void traveler_cannotAccessAdminEndpoint() throws Exception {
+        mockMvc.perform(get("/api/v1/admin/users").with(travelerJwt()))
+            .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("ADMIN can access admin endpoint $\rightarrow$ 200")
+    void admin_canAccessAdminEndpoint() throws Exception {
+        mockMvc.perform(get("/api/v1/admin/users").with(adminJwt()))
+            .andExpect(status().isOk());
+    }
+
+    // -----------------------------------------------------------------------
+    // Role hierarchy: ADMIN inherits TRAVELER privileges
+    // -----------------------------------------------------------------------
+
+    @Test
+    @DisplayName("ADMIN inherits TRAVELER $\rightarrow$ can read attractions")
+    void admin_inheritsTravel_canReadAttractions() throws Exception {
+        mockMvc.perform(get("/api/v1/attractions").with(adminJwt()))
+            .andExpect(status().isOk());
+    }
+
+    // -----------------------------------------------------------------------
+    // BOLA --- object-level authorization
+    // -----------------------------------------------------------------------
+
+    @Test
+    @DisplayName("TRAVELER cannot read another traveler's booking $\rightarrow$ 403 or 404")
+    void traveler_cannotAccessOtherUserBooking() throws Exception {
+        // booking 99 belongs to a different user
+        mockMvc.perform(get("/api/v1/bookings/99").with(travelerJwt()))
+            .andExpect(result -> {
+                int status = result.getResponse().getStatus();
+                assertThat(status).isIn(403, 404);
+            });
+    }
+
+    @Test
+    @DisplayName("TRAVELER can read their own booking $\rightarrow$ 200")
+    void traveler_canReadOwnBooking() throws Exception {
+        // booking 1 is pre-seeded to belong to alice (subject = user-uuid-alice)
+        mockMvc.perform(get("/api/v1/bookings/1").with(travelerJwt()))
+            .andExpect(status().isOk());
+    }
+
+    // -----------------------------------------------------------------------
+    // Token validation edge cases
+    // -----------------------------------------------------------------------
+
+    @Test
+    @DisplayName("Wrong audience $\rightarrow$ 401")
+    void wrongAudience_returns401() throws Exception {
+        mockMvc.perform(get("/api/v1/attractions")
+                .with(jwt()
+                    .jwt(b -> b
+                        .issuer("http://localhost:8080/realms/smart-tourism")
+                        .audience(List.of("wrong-service"))
+                        .expiresAt(Instant.now().plusSeconds(300)))
+                    .authorities(new SimpleGrantedAuthority("ROLE_TRAVELER"))))
+            .andExpect(status().isUnauthorized());
+    }
+
+    // -----------------------------------------------------------------------
+    // Actuator health (public)
+    // -----------------------------------------------------------------------
+
+    @Test
+    @DisplayName("Actuator health is public $\rightarrow$ 200")
+    void actuatorHealth_isPublic() throws Exception {
+        mockMvc.perform(get("/actuator/health"))
+            .andExpect(status().isOk());
+    }
+
+    // -----------------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------------
+
+    private static RequestPostProcessor travelerJwt() {
+        return jwt()
+            .jwt(b -> b
+                .subject("user-uuid-alice")
+                .issuer("http://localhost:8080/realms/smart-tourism")
+                .audience(List.of("smart-tourism-api"))
+                .claim("preferred_username", "alice")
+                .claim("realm_access", Map.of("roles", List.of("ROLE_TRAVELER")))
+                .expiresAt(Instant.now().plusSeconds(300)))
+            .authorities(new SimpleGrantedAuthority("ROLE_TRAVELER"));
+    }
+
+    private static RequestPostProcessor adminJwt() {
+        return jwt()
+            .jwt(b -> b
+                .subject("user-uuid-admin")
+                .issuer("http://localhost:8080/realms/smart-tourism")
+                .audience(List.of("smart-tourism-api"))
+                .claim("preferred_username", "admin")
+                .claim("realm_access",
+                       Map.of("roles", List.of("ROLE_ADMIN", "ROLE_TRAVELER")))
+                .expiresAt(Instant.now().plusSeconds(300)))
+            .authorities(
+                new SimpleGrantedAuthority("ROLE_ADMIN"),
+                new SimpleGrantedAuthority("ROLE_TRAVELER"));
+    }
+}
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{Unit Testing the JWT Converter}
+% -------------------------------------------------------------------------
+
+The \texttt{KeycloakJwtAuthenticationConverter} should be unit-tested in
+isolation --- no Spring context needed:
+
+\begin{lstlisting}[style=javastyle,caption={KeycloakJwtAuthenticationConverterTest.java}]
+class KeycloakJwtAuthenticationConverterTest {
+
+    private final KeycloakJwtAuthenticationConverter converter =
+        new KeycloakJwtAuthenticationConverter();
+
+    @Test
+    @DisplayName("Realm roles are mapped with ROLE_ prefix")
+    void realmRoles_areMappedWithPrefix() {
+        Jwt jwt = Jwt.withTokenValue("token")
+            .header("alg", "RS256")
+            .subject("user-uuid")
+            .issuer("http://localhost:8080/realms/smart-tourism")
+            .expiresAt(Instant.now().plusSeconds(300))
+            .issuedAt(Instant.now())
+            .claim("realm_access",
+                   Map.of("roles", List.of("TRAVELER", "GUIDE")))
+            .claim("preferred_username", "alice")
+            .build();
+
+        AbstractAuthenticationToken token = converter.convert(jwt);
+
+        assertThat(token).isNotNull();
+        assertThat(token.getAuthorities())
+            .extracting(GrantedAuthority::getAuthority)
+            .containsExactlyInAnyOrder("ROLE_TRAVELER", "ROLE_GUIDE");
+        assertThat(token.getName()).isEqualTo("alice");
+    }
+
+    @Test
+    @DisplayName("Missing realm_access results in empty authorities")
+    void missingRealmAccess_yieldsEmptyAuthorities() {
+        Jwt jwt = Jwt.withTokenValue("token")
+            .header("alg", "RS256")
+            .subject("user-uuid")
+            .issuer("http://localhost:8080/realms/smart-tourism")
+            .expiresAt(Instant.now().plusSeconds(300))
+            .issuedAt(Instant.now())
+            .claim("preferred_username", "alice")
+            .build();
+
+        AbstractAuthenticationToken token = converter.convert(jwt);
+
+        assertThat(token).isNotNull();
+        assertThat(token.getAuthorities()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Roles already prefixed with ROLE_ are not double-prefixed")
+    void alreadyPrefixedRoles_areNotDoublePrefixed() {
+        Jwt jwt = Jwt.withTokenValue("token")
+            .header("alg", "RS256")
+            .subject("user-uuid")
+            .issuer("http://localhost:8080/realms/smart-tourism")
+            .expiresAt(Instant.now().plusSeconds(300))
+            .issuedAt(Instant.now())
+            .claim("realm_access",
+                   Map.of("roles", List.of("ROLE_ADMIN")))
+            .claim("preferred_username", "admin")
+            .build();
+
+        AbstractAuthenticationToken token = converter.convert(jwt);
+
+        assertThat(token.getAuthorities())
+            .extracting(GrantedAuthority::getAuthority)
+            .containsExactly("ROLE_ADMIN");   // not "ROLE_ROLE_ADMIN"
+    }
+}
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{Testing OwnershipGuardService}
+% -------------------------------------------------------------------------
+
+\begin{lstlisting}[style=javastyle,caption={OwnershipGuardServiceTest.java}]
+class OwnershipGuardServiceTest {
+
+    private final OwnershipGuardService guard = new OwnershipGuardService();
+
+    @Test
+    @DisplayName("Owner accessing own resource returns true")
+    void owner_canAccessOwnResource() {
+        Jwt jwt = jwtForSubject("alice-uuid");
+        Booking booking = new Booking();
+        booking.setOwnerId("alice-uuid");
+
+        assertThat(guard.isOwner(jwt, booking)).isTrue();
+    }
+
+    @Test
+    @DisplayName("Non-owner accessing resource returns false")
+    void nonOwner_cannotAccessOtherResource() {
+        Jwt jwt = jwtForSubject("alice-uuid");
+        Booking booking = new Booking();
+        booking.setOwnerId("bob-uuid");   // different owner
+
+        assertThat(guard.isOwner(jwt, booking)).isFalse();
+    }
+
+    private Jwt jwtForSubject(String subject) {
+        return Jwt.withTokenValue("token")
+            .header("alg", "RS256")
+            .subject(subject)
+            .issuer("http://localhost:8080/realms/smart-tourism")
+            .expiresAt(Instant.now().plusSeconds(300))
+            .issuedAt(Instant.now())
+            .build();
+    }
+}
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{Running the Tests}
+% -------------------------------------------------------------------------
+
+\begin{lstlisting}[style=bashstyle,caption={Run all security tests}]
+# Run only the security tests
+./mvnw test -Dtest="SecurityConfigurationTests,\
+KeycloakJwtAuthenticationConverterTest,OwnershipGuardServiceTest"
+
+# Run all tests with coverage
+./mvnw verify -Pcoverage
+
+# Run with verbose output
+./mvnw test -Dtest="SecurityConfigurationTests" -pl . \
+  -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.useFile=false
+\end{lstlisting}
+
+Expected output summary:
+\begin{lstlisting}[style=bashstyle]
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{Final Verification Checklist}
+% -------------------------------------------------------------------------
+
+\begin{exerciseBoxEnv}{Lab~1 Final Verification --- Security Testing}
+Complete this checklist before submission:
+
+\textbf{Automated tests (must all pass)}
+\begin{itemize}[leftmargin=*]
+  \item[$\square$] \texttt{noToken\_returns401()} --- unauthenticated request rejected.
+  \item[$\square$] \texttt{traveler\_canReadAttractions()} --- valid role accepted.
+  \item[$\square$] \texttt{traveler\_cannotAccessAdminEndpoint()} --- insufficient role rejected.
+  \item[$\square$] \texttt{admin\_canAccessAdminEndpoint()} --- elevated role accepted.
+  \item[$\square$] \texttt{admin\_inheritsTravel\_canReadAttractions()} --- hierarchy works.
+  \item[$\square$] \texttt{traveler\_cannotAccessOtherUserBooking()} --- BOLA prevented.
+  \item[$\square$] \texttt{wrongAudience\_returns401()} --- audience validator active.
+  \item[$\square$] \texttt{actuatorHealth\_isPublic()} --- public endpoint accessible.
+  \item[$\square$] Converter tests: roles mapped, prefix not doubled, empty case.
+  \item[$\square$] Guard tests: owner allowed, non-owner rejected.
+\end{itemize}
+
+\textbf{Manual smoke tests}
+\begin{itemize}[leftmargin=*]
+  \item[$\square$] \texttt{curl} without token: \texttt{401} with
+                   \texttt{WWW-Authenticate: Bearer}.
+  \item[$\square$] \texttt{curl} with valid TRAVELER token: data returned.
+  \item[$\square$] \texttt{curl} with valid TRAVELER token on admin endpoint:
+                   \texttt{403}.
+  \item[$\square$] \texttt{curl} with ADMIN token on admin endpoint: \texttt{200}.
+  \item[$\square$] Tampered JWT (flip one character in signature): \texttt{401}.
+\end{itemize}
+
+\textbf{Token verification}
+\begin{lstlisting}[style=bashstyle]
+# Tamper test: modify the last character of the JWT signature
+TAMPERED="${TOKEN::-1}X"
+curl -H "Authorization: Bearer $TAMPERED" \
+  http://localhost:8081/api/v1/attractions
+# Expected: 401 Unauthorized
+\end{lstlisting}
+\end{exerciseBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Summary}
+% -------------------------------------------------------------------------
+
+\begin{tipBoxEnv}{Security Testing Principles}
+\begin{enumerate}[leftmargin=*]
+  \item Test the \emph{absence} of access (\texttt{401}, \texttt{403}) just
+        as rigorously as you test the \emph{presence} of access
+        (\texttt{200}).
+  \item Use \texttt{jwt()} post-processor to simulate realistic Keycloak
+        tokens without a live Keycloak server in tests.
+  \item Test edge cases: expired tokens, wrong issuer, wrong audience,
+        missing token.
+  \item Unit-test converters and guards in isolation --- no Spring context
+        needed, fast feedback.
+  \item The existing \texttt{SecurityConfigurationTests} is the reference
+        baseline; extend it rather than replacing it.
+  \item All tests must pass on a clean \texttt{./mvnw test} before lab
+        submission.
+\end{enumerate}
+\end{tipBoxEnv}
+
+This chapter concludes the Smart Tourism Security Guide. You have now built
+and tested a complete, standards-compliant OAuth2 Resource Server backed
+by Keycloak, with layered authorization, BOLA protection, secure
+configuration, and a comprehensive test suite.

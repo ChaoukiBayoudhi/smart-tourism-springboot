@@ -1,0 +1,200 @@
+%% ============================================================
+%% Chapter 8: CORS & CSRF
+%% ============================================================
+\section{CORS \& CSRF}
+
+\begin{frame}{Same-Origin Policy}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      Browsers enforce the \textbf{Same-Origin Policy}:
+      \begin{itemize}
+        \item Scripts from \texttt{http://localhost:3000}
+              cannot read responses from
+              \texttt{http://localhost:8080} by default
+        \item An ``origin'' = scheme + host + port
+        \item API calls from a React frontend to our
+              Spring Boot app are cross-origin
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{block}{Problem in SmartTourism}
+        \scriptsize
+        React Frontend: \texttt{localhost:3000}\\
+        Spring API: \texttt{localhost:8080}\\[4pt]
+        Without CORS headers, the browser blocks
+        every API call.
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{CORS Preflight Request}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      For \textbf{non-simple} requests (POST with JSON,
+      custom headers), the browser sends an
+      \texttt{OPTIONS} preflight:
+      \begin{enumerate}
+        \item Browser $\to$ Server: \texttt{OPTIONS}\\
+              with \texttt{Origin} and
+              \texttt{Access-Control-Request-Method}
+        \item Server $\to$ Browser: \texttt{200 OK}\\
+              with \texttt{Access-Control-Allow-Origin}
+        \item Browser proceeds with the actual request
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{Important}{CorsFilter Runs First}
+        \texttt{CorsFilter} is registered \textbf{before}
+        the \texttt{BearerTokenAuthenticationFilter}.
+        This ensures \texttt{OPTIONS} preflight requests
+        succeed without a JWT.
+      \end{Important}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{CorsConfig Bean}
+\begin{lstlisting}[style=JavaStyle,title={CorsConfig.java}]
+@Configuration
+public class CorsConfig {
+
+    @Value("${app.security.cors.allowed-origins:http://localhost:3000}")
+    private String allowedOrigins;
+
+    @Bean
+    public CorsConfigurationSource corsConfigurationSource() {
+        CorsConfiguration config = new CorsConfiguration();
+        List<String> origins = Arrays.stream(
+                allowedOrigins.split(","))
+            .map(String::trim)
+            .filter(s -> !s.isEmpty())
+            .toList();
+        config.setAllowedOrigins(origins);
+        config.setAllowedMethods(
+            List.of("GET","POST","PUT","PATCH","DELETE","OPTIONS"));
+        config.setAllowedHeaders(
+            List.of("Authorization","Content-Type",
+                    "X-Requested-With","X-Correlation-ID"));
+        config.setAllowCredentials(true);
+        config.setMaxAge(3600L);
+        // ...
+    }
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{CORS Configuration Properties}
+\begin{lstlisting}[style=YamlStyle,title={application.yml}]
+app:
+  security:
+    cors:
+      # Comma-separated list of allowed origins
+      allowed-origins: >
+        http://localhost:3000,
+        https://smart-tourism.sesame.tn
+\end{lstlisting}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \begin{itemize}
+        \item Allowed origins are externalized -- no code
+              change needed to add a new frontend URL
+        \item Default: \texttt{http://localhost:3000}
+              (safe for local development)
+        \item \texttt{X-Correlation-ID} is exposed so
+              clients can trace requests
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{SecurityWarning}{Never Use Wildcard}
+        \texttt{setAllowedOrigins(List.of("*"))}\\
+        with \texttt{setAllowCredentials(true)}
+        is \textbf{forbidden} by browsers and is a
+        security vulnerability.
+      \end{SecurityWarning}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{CSRF -- Why We Disable It}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      \textbf{CSRF attack requires:}
+      \begin{enumerate}
+        \item Browser stores a session \textbf{cookie}
+        \item Attacker tricks user into visiting malicious page
+        \item Browser automatically sends the cookie with
+              a forged request
+      \end{enumerate}
+      \vspace{6pt}
+      \textbf{Why it doesn't apply here:}
+      \begin{itemize}
+        \item We use \textbf{Bearer tokens} (not cookies)
+        \item We use \textbf{STATELESS} sessions
+        \item Browser cannot auto-attach \texttt{Authorization}
+              headers cross-site
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{KeyConcept}{CSRF Inapplicable}
+        CSRF exploits \textit{implicit} browser cookie
+        attachment. JWT Bearer tokens require
+        \textit{explicit} JavaScript attachment, which
+        is blocked by Same-Origin Policy.
+      \end{KeyConcept}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{When to Keep CSRF Enabled}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{Keep CSRF if your app:}
+      \begin{itemize}
+        \item Renders HTML forms with Thymeleaf
+        \item Uses Spring Session with cookie-based sessions
+        \item Has a login page
+        \item Sends authentication via cookies
+      \end{itemize}
+      \vspace{6pt}
+      \textbf{Safe to disable CSRF if:}
+      \begin{itemize}
+        \item Pure REST API
+        \item Bearer token authentication only
+        \item Stateless sessions (\texttt{STATELESS})
+        \item No session cookies
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{CommonMistake}{Blindly Disabling CSRF}
+        Never disable CSRF just to make tests pass.
+        If you have session-based auth, disabling CSRF
+        makes your app vulnerable.
+      \end{CommonMistake}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{CORS \& CSRF Summary}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{CORS:}
+      \begin{itemize}
+        \item Required for browser-based frontends
+        \item Configured via \texttt{CorsConfig} bean
+        \item Origins externalized in \texttt{application.yml}
+        \item \texttt{CorsFilter} runs before authentication
+        \item Never use \texttt{*} with credentials
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \textbf{CSRF:}
+      \begin{itemize}
+        \item Disabled: stateless JWT Bearer API
+        \item Enabled: form-based, session-cookie apps
+        \item Our decision: disabled -- correct
+              because STATELESS + Bearer tokens
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}

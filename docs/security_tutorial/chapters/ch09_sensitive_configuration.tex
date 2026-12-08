@@ -1,0 +1,363 @@
+% ============================================================================
+% Chapter 9 --- Sensitive Configuration Management
+% Smart Tourism --- Spring Boot \bootver\ Security Guide
+% ============================================================================
+
+\chapter{Sensitive Configuration Management}
+\label{ch:sensitive_config}
+
+\begin{conceptBoxEnv}{Chapter Objectives}
+\begin{itemize}[leftmargin=*]
+  \item Identify what counts as sensitive configuration data.
+  \item Understand why \texttt{Base64 $\neq$ encryption}.
+  \item Use environment variables, \texttt{.env} files, and Spring profiles
+        to separate secrets from code.
+  \item Configure Git to exclude secrets from version control.
+  \item Survey HashiCorp Vault as a production secrets manager.
+  \item Apply these principles to the actual Smart Tourism
+        \texttt{application.properties} files.
+\end{itemize}
+\end{conceptBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{What Is Sensitive Configuration?}
+% -------------------------------------------------------------------------
+
+Any value that, if disclosed, would allow an attacker to impersonate the
+application, access the database, or bypass security controls is
+\emph{sensitive}.
+
+\begin{longtable}{@{}ll@{}}
+\toprule
+\textbf{Category} & \textbf{Smart Tourism examples} \\
+\midrule
+Database credentials    & \texttt{spring.datasource.username/password} \\
+JWT / OIDC URIs         & \texttt{jwk-set-uri}, \texttt{issuer-uri} \\
+Client secrets          & Keycloak \texttt{client\_secret} \\
+API keys                & Third-party tourism APIs \\
+Encryption keys         & AES keys for PII at rest \\
+Admin passwords         & \texttt{KEYCLOAK\_ADMIN\_PASSWORD} \\
+Mail server credentials & SMTP username/password \\
+\bottomrule
+\end{longtable}
+
+% -------------------------------------------------------------------------
+\section{Base64 Is Not Encryption}
+% -------------------------------------------------------------------------
+
+\begin{warnBoxEnv}{Critical Misconception --- Base64 $\neq$ Encryption}
+Base64 is a \textbf{reversible encoding scheme}, not a cryptographic
+operation. Encoding a password in Base64 provides \emph{zero} confidentiality:
+
+\begin{lstlisting}[style=bashstyle]
+# Anyone can decode this in one second
+echo "c2VjcmV0UGFzc3dvcmQ=" | base64 --decode
+# Output: secretPassword
+\end{lstlisting}
+
+Storing Base64-encoded secrets in a public Git repository is equivalent to
+storing them in plain text. This is a common mistake that has caused numerous
+high-profile data breaches.
+\end{warnBoxEnv}
+
+Encryption requires a secret key, an algorithm (AES-256-GCM, ChaCha20), and
+produces ciphertext that cannot be reversed without the key. Base64 produces
+a different \emph{representation} of the same plain text --- anyone can convert
+it back.
+
+% -------------------------------------------------------------------------
+\section{The Core Principle: Separate Secrets from Code}
+% -------------------------------------------------------------------------
+
+\begin{conceptBoxEnv}{Twelve-Factor App --- Config}
+Factor III of the Twelve-Factor App methodology states: \emph{``Store config
+in the environment.''} Credentials must never be committed to version
+control. The codebase must work correctly regardless of the environment
+(dev, staging, production) by reading configuration from environment
+variables or external secrets stores.
+\end{conceptBoxEnv}
+
+The recommended hierarchy for Smart Tourism:
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Defaults} in \texttt{application.properties} (non-sensitive,
+        safe to commit).
+  \item \textbf{Profile overrides} in \texttt{application-dev.properties}
+        (dev-only, still non-sensitive localhost values, committed).
+  \item \textbf{Production secrets} in \texttt{application-prod.properties}
+        or environment variables (never committed --- in \texttt{.gitignore}).
+  \item \textbf{Vault / Secrets Manager} for large-scale or multi-service
+        deployments.
+\end{enumerate}
+
+% -------------------------------------------------------------------------
+\section{Spring Profiles for Environment Separation}
+% -------------------------------------------------------------------------
+
+\subsection{Profile Structure in Smart Tourism}
+
+\begin{lstlisting}[style=propstyle,caption={application.properties -- base (safe to commit)}]
+# Base configuration --- no secrets here
+spring.application.name=smart-tourism-api
+spring.jpa.hibernate.ddl-auto=validate
+spring.jpa.show-sql=false
+
+# Keycloak JWK URI (non-secret; the endpoint is public)
+spring.security.oauth2.resourceserver.jwt.jwk-set-uri=\
+  http://localhost:8080/realms/smart-tourism/protocol/openid-connect/certs
+
+# Active profile is overridden at runtime
+spring.profiles.active=${APP_PROFILE:dev}
+\end{lstlisting}
+
+\begin{lstlisting}[style=propstyle,caption={application-dev.properties -- dev overrides (safe to commit)}]
+# Development-only settings --- non-sensitive localhost values
+spring.datasource.url=jdbc:postgresql://localhost:5432/smarttourism_dev
+spring.datasource.username=dev_user
+# Password comes from environment variable (see below)
+spring.datasource.password=${DB_PASSWORD:dev_insecure_password}
+spring.jpa.show-sql=true
+logging.level.org.springframework.security=DEBUG
+\end{lstlisting}
+
+\begin{lstlisting}[style=propstyle,caption={application-prod.properties -- production (NEVER commit)}]
+# This file must be in .gitignore
+spring.datasource.url=jdbc:postgresql://prod-db.internal:5432/smarttourism
+spring.datasource.username=${DB_USER}
+spring.datasource.password=${DB_PASSWORD}
+
+spring.security.oauth2.resourceserver.jwt.jwk-set-uri=\
+  https://auth.smarttourism.tn/realms/smart-tourism/protocol/openid-connect/certs
+
+# SSL
+server.ssl.enabled=true
+server.ssl.key-store=${SSL_KEYSTORE_PATH}
+server.ssl.key-store-password=${SSL_KEYSTORE_PASSWORD}
+\end{lstlisting}
+
+\begin{warnBoxEnv}{Add \texttt{application-prod.properties} to \texttt{.gitignore}}
+If a production properties file is ever accidentally committed, rotate every
+credential it contained immediately. Assume the credential is compromised
+the moment it touches a Git history, even a private repository.
+\end{warnBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Environment Variables}
+% -------------------------------------------------------------------------
+
+Environment variables are the simplest way to inject secrets at runtime.
+Spring Boot resolves \texttt{\$\{VAR\_NAME\}} placeholders from environment
+variables automatically.
+
+\subsection{Running Locally with Environment Variables}
+
+\begin{lstlisting}[style=bashstyle,caption={Inject secrets before running the application}]
+export DB_PASSWORD="local_dev_password"
+export APP_PROFILE="dev"
+./mvnw spring-boot:run
+\end{lstlisting}
+
+\subsection{Docker Compose Environment Variables}
+
+\begin{lstlisting}[style=xmlstyle,caption={docker-compose.yml -- environment section (excerpt)}]
+services:
+  smart-tourism-api:
+    image: smart-tourism-api:latest
+    environment:
+      - APP_PROFILE=prod
+      - DB_PASSWORD=${DB_PASSWORD}       # from shell or .env file
+      - DB_USER=${DB_USER}
+    ports:
+      - "8081:8081"
+    depends_on:
+      - postgres
+      - keycloak
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0.0
+    environment:
+      - KEYCLOAK_ADMIN=admin
+      - KEYCLOAK_ADMIN_PASSWORD=${KC_ADMIN_PASSWORD}
+    ports:
+      - "8080:8080"
+    command: start-dev
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{The \texttt{.env} File Pattern}
+% -------------------------------------------------------------------------
+
+A \texttt{.env} file stores environment variables for local development.
+Docker Compose reads it automatically. It must \textbf{never} be committed.
+
+\begin{lstlisting}[style=propstyle,caption={.env.example -- template committed to Git}]
+# Copy this file to .env and fill in real values.
+# .env is excluded by .gitignore --- NEVER commit .env directly.
+
+DB_PASSWORD=
+DB_USER=smarttourism
+KC_ADMIN_PASSWORD=
+APP_PROFILE=dev
+\end{lstlisting}
+
+\begin{lstlisting}[style=propstyle,caption={.env -- actual values, NOT committed}]
+DB_PASSWORD=correct-horse-battery-staple
+DB_USER=smarttourism
+KC_ADMIN_PASSWORD=admin_very_secure
+APP_PROFILE=dev
+\end{lstlisting}
+
+\begin{lstlisting}[style=bashstyle,caption={.gitignore -- secrets exclusion rules}]
+# Sensitive files --- never commit these
+.env
+.env.local
+.env.prod
+application-prod.properties
+application-local.properties
+
+# IDE and OS noise
+.idea/
+*.iml
+.DS_Store
+
+# Build artifacts
+target/
+*.jar
+
+# Private keys and certificates
+*.pem
+*.p12
+*.jks
+*.key
+\end{lstlisting}
+
+\begin{tipBoxEnv}{Add a Git Pre-commit Hook}
+Consider adding a pre-commit hook that scans staged files for common secret
+patterns (AWS keys, passwords, PEM headers) using tools like
+\texttt{git-secrets} or \texttt{truffleHog}. This catches accidental commits
+before they reach the remote.
+\end{tipBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Securing JWT-Related URIs}
+% -------------------------------------------------------------------------
+
+The JWK Set URI and the issuer URI are \emph{not} secrets --- the JWK endpoint
+is public by design. However, they must be environment-specific:
+
+\begin{lstlisting}[style=propstyle,caption={Profile-specific issuer/JWK URIs}]
+# application-dev.properties (committed --- localhost is not sensitive)
+spring.security.oauth2.resourceserver.jwt.jwk-set-uri=\
+  http://localhost:8080/realms/smart-tourism/protocol/openid-connect/certs
+
+# application-prod.properties (NOT committed)
+spring.security.oauth2.resourceserver.jwt.jwk-set-uri=\
+  https://auth.smarttourism.tn/realms/smart-tourism/protocol/openid-connect/certs
+\end{lstlisting}
+
+If the JWK URI points to a compromised or attacker-controlled server, the
+application would accept tokens signed by the attacker's key. This URI must
+therefore be treated as a critical configuration value.
+
+% -------------------------------------------------------------------------
+\section{Keycloak Client Secret Management}
+% -------------------------------------------------------------------------
+
+The Keycloak \texttt{client\_secret} is used by the OAuth2 client (SPA or
+backend service) to exchange authorization codes or perform client credentials
+flows. It must never appear in source code.
+
+\begin{lstlisting}[style=propstyle,caption={Injecting client secret from environment}]
+# Never hardcode the client secret in source-committed files
+keycloak.client-secret=${KEYCLOAK_CLIENT_SECRET}
+\end{lstlisting}
+
+Rotate client secrets regularly in Keycloak:
+\textit{Clients $\rightarrow$ smart-tourism-api $\rightarrow$ Credentials $\rightarrow$ Regenerate Secret}.
+Redeploy the application with the new secret value.
+
+% -------------------------------------------------------------------------
+\section{HashiCorp Vault --- Production Secrets Management}
+% -------------------------------------------------------------------------
+
+For multi-service production deployments, environment variables in
+\texttt{docker-compose.yml} do not scale. HashiCorp Vault provides:
+
+\begin{itemize}[leftmargin=*]
+  \item Centralized, encrypted storage for all secrets.
+  \item Fine-grained access control per service.
+  \item Dynamic credentials (Vault generates a DB password on demand and
+        expires it automatically).
+  \item Audit log of every secret access.
+  \item Automatic rotation with notification.
+\end{itemize}
+
+\begin{lstlisting}[style=xmlstyle,caption={pom.xml -- Spring Cloud Vault dependency (production only)}]
+<dependency>
+    <groupId>org.springframework.cloud</groupId>
+    <artifactId>spring-cloud-starter-vault-config</artifactId>
+</dependency>
+\end{lstlisting}
+
+\begin{lstlisting}[style=propstyle,caption={bootstrap.properties -- Vault configuration}]
+spring.cloud.vault.uri=https://vault.internal:8200
+spring.cloud.vault.token=${VAULT_TOKEN}
+spring.cloud.vault.kv.enabled=true
+spring.cloud.vault.kv.backend=secret
+spring.cloud.vault.kv.default-context=smart-tourism-api
+\end{lstlisting}
+
+\begin{conceptBoxEnv}{Vault for Lab vs.\ Production}
+The Smart Tourism lab uses environment variables and profile-based
+\texttt{.properties} files. Vault is an optional production upgrade path.
+Understanding Vault conceptually is part of the course --- implementing it in
+Lab~1 is not required.
+\end{conceptBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Security Checklist for Configuration}
+% -------------------------------------------------------------------------
+
+\begin{exerciseBoxEnv}{Configuration Security Self-Audit}
+Before submitting Lab~1, verify each item:
+\begin{itemize}[leftmargin=*]
+  \item[$\square$] No passwords or secrets in \texttt{application.properties}
+                   (committed to Git).
+  \item[$\square$] \texttt{.env} and \texttt{application-prod.properties}
+                   are in \texttt{.gitignore}.
+  \item[$\square$] \texttt{.env.example} template is committed with empty values.
+  \item[$\square$] \texttt{docker-compose.yml} references \texttt{\$\{VAR\}}
+                   variables, not hardcoded values (except non-sensitive defaults).
+  \item[$\square$] JWK Set URI is environment-specific.
+  \item[$\square$] No use of Base64 to ``secure'' passwords.
+  \item[$\square$] \texttt{git log --all --full-history -- .env} shows no past
+                   commits of secret files.
+\end{itemize}
+\end{exerciseBoxEnv}
+
+\begin{lstlisting}[style=bashstyle,caption={Scan Git history for accidentally committed secrets}]
+# Check if .env was ever committed (should return nothing)
+git log --all --full-history -- .env
+
+# Search for common secret patterns (requires truffleHog)
+trufflehog filesystem . --only-verified
+
+# Or use git-secrets
+git secrets --scan-history
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{Summary}
+% -------------------------------------------------------------------------
+
+\begin{tipBoxEnv}{Configuration Security Rules}
+\begin{enumerate}[leftmargin=*]
+  \item Base64 is encoding, not encryption --- it provides zero security.
+  \item Never commit secrets to Git; use environment variables or Vault.
+  \item Maintain a \texttt{.env.example} template but \texttt{.gitignore} the real \texttt{.env}.
+  \item Use Spring profiles to separate dev, staging, and prod configuration.
+  \item Rotate credentials immediately if they are accidentally exposed.
+  \item For production, Vault or a cloud secrets manager is the gold standard.
+  \item The JWK Set URI is not secret but must be environment-specific.
+\end{enumerate}
+\end{tipBoxEnv}

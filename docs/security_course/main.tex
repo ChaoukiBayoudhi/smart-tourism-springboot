@@ -1,0 +1,61 @@
+% ============================================================
+%  main.tex  --  SESAME Smart Tourism Security Course
+%  Compile: latexmk -pdf -interaction=nonstopmode main.tex
+% ============================================================
+\documentclass[aspectratio=169,10pt]{beamer}
+
+\input{preamble}
+
+%% ── Title Metadata ───────────────────────────────────────────
+\title[Smart Tourism Security]{Secure Development with Spring Boot}
+\subtitle{Smart Tourism API -- Complete Security Course}
+\author[SESAME 2026--2027]{SESAME Institute}
+\institute[SESAME]{%
+  School of Engineering, Sciences and Advanced Management Excellence\\[4pt]
+  \texttt{tn.sesame.smartTourism} \quad
+  Spring Boot 4.1.2 \textbullet{} Keycloak 26 \textbullet{} Java 25}
+\date[AY 2026--2027]{Academic Year 2026--2027}
+
+%% ── Section overview slide ───────────────────────────────────
+\AtBeginSection[]{%
+  \begin{frame}{Section Overview}
+    \tableofcontents[currentsection,hideallsubsections]
+  \end{frame}
+}
+
+\begin{document}
+
+%% ── Title Page ───────────────────────────────────────────────
+{
+\setbeamertemplate{footline}{}
+\begin{frame}[noframenumbering]
+  \titlepage
+\end{frame}
+}
+
+%% ── Table of Contents ────────────────────────────────────────
+\begin{frame}{Course Contents}
+  \tableofcontents[hideallsubsections]
+\end{frame}
+
+%% ── Chapters ─────────────────────────────────────────────────
+\input{chapters/ch01_introduction}
+\input{chapters/ch02_architecture}
+\input{chapters/ch03_jwt_oauth2}
+\input{chapters/ch04_keycloak}
+\input{chapters/ch05_security_config}
+\input{chapters/ch06_method_security}
+\input{chapters/ch07_ownership_guard}
+\input{chapters/ch08_cors_csrf}
+\input{chapters/ch09_exception_handling}
+\input{chapters/ch10_role_hierarchy}
+\input{chapters/ch11_testing}
+
+%% ── Bibliography ─────────────────────────────────────────────
+\begin{frame}[allowframebreaks]{References}
+  \nocite{*}
+  \bibliographystyle{plain}
+  \bibliography{references}
+\end{frame}
+
+\end{document}

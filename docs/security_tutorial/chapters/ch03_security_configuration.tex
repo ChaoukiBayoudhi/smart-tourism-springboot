@@ -1,0 +1,517 @@
+% ============================================================
+%  Chapter 3 -- Security Configuration
+%  Smart Tourism Platform ~ tn.sesame.smartTourism
+% ============================================================
+\chapter{Security Configuration}
+\label{ch:configuration}
+
+\obj{By the end of this chapter you will be able to:
+\begin{itemize}
+  \item Verify that the correct Spring Security dependencies are present in
+        \texttt{pom.xml}.
+  \item Explain the default security behaviour that Spring Boot auto-configuration
+        applies when no \texttt{SecurityFilterChain} bean is present.
+  \item Walk through every line of the project's \texttt{SecurityConfig} class
+        and explain its purpose.
+  \item Configure a custom \texttt{JwtDecoder} with issuer and audience
+        validators.
+  \item Connect \texttt{application.properties} values to the security beans.
+\end{itemize}}
+
+% ------------------------------------------------------------
+\section{Verifying the Dependencies}
+\label{sec:deps}
+
+\concept{Spring Security for a resource server requires two starters:
+\texttt{spring-boot-starter-security} (the core framework) and
+\texttt{spring-boot-starter-security-oauth2-resource-server} (JWT/JWKS
+support).  Both are already present in the Smart Tourism \texttt{pom.xml}.}
+
+\why{Having \emph{both} starters lets Spring Boot auto-configure
+\texttt{BearerTokenAuthenticationFilter} and the \texttt{JwtDecoder} bean.
+Without the resource-server starter you would have to wire the JWKS client
+manually.}
+
+\location{File: \texttt{smartTourism/pom.xml} --- the \texttt{<dependencies>} block.}
+
+Open \texttt{pom.xml} and confirm the highlighted entries are present:
+
+\begin{lstlisting}[style=xmlstyle,
+  caption={Verifying security dependencies in pom.xml},
+  label={lst:pom-security}]
+<dependencies>
+
+  <!-- Core Spring Security (servlet filters, password encoding, method security) -->
+  <dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-security</artifactId>
+  </dependency>
+
+  <!-- OAuth2 Resource Server support: JWT, JWKS, BearerTokenAuthenticationFilter -->
+  <dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
+  </dependency>
+
+</dependencies>
+\end{lstlisting}
+
+\execution{Run the following Maven command to confirm both artifacts are on the classpath:}
+
+\begin{lstlisting}[style=bashstyle, caption={Checking resolved security dependencies}]
+mvn dependency:list -f smartTourism/pom.xml \
+  | grep -E "spring-security|oauth2"
+\end{lstlisting}
+
+\begin{expectedBlock}
+You should see lines similar to:
+\begin{lstlisting}[style=bashstyle]
+   org.springframework.security:spring-security-core:6.5.x:compile
+   org.springframework.security:spring-security-web:6.5.x:compile
+   org.springframework.security:spring-security-config:6.5.x:compile
+   org.springframework.security:spring-security-oauth2-resource-server:6.5.x:compile
+   org.springframework.security:spring-security-oauth2-jose:6.5.x:compile
+\end{lstlisting}
+\end{expectedBlock}
+
+% ------------------------------------------------------------
+\section{Default Spring Security Behaviour}
+\label{sec:defaults}
+
+\concept{When Spring Boot detects \texttt{spring-boot-starter-security} on the
+classpath it activates \texttt{SpringBootWebSecurityConfiguration}, which
+auto-configures a \emph{default} \texttt{SecurityFilterChain} bean if none is
+provided by the application.}
+
+The default bean:
+\begin{itemize}
+  \item Requires authentication for every request (\texttt{anyRequest().authenticated()}).
+  \item Enables HTTP Basic authentication.
+  \item Enables a form-login page.
+  \item Generates a random password printed to the console on startup:
+        \texttt{Using generated security password: 2f06cb35-...}
+\end{itemize}
+
+\mistakeBox{%
+  \textbf{Never rely on the default configuration in production.}  The random
+  password disappears on restart; HTTP Basic sends credentials in every request;
+  and form login is irrelevant for a REST API.  As soon as you add a
+  \texttt{@Bean SecurityFilterChain}, the default is \emph{completely replaced}.
+  The Smart Tourism \texttt{SecurityConfig} does exactly that.}
+
+\tipBox{%
+  To temporarily see the default behaviour, comment out the
+  \texttt{@Configuration} annotation on \texttt{SecurityConfig} and restart the
+  application.  Every request to \texttt{/api/v1/\ldots} will return 401 and
+  the console will print the generated password.  Restore the annotation before
+  continuing.}
+
+% ------------------------------------------------------------
+\section{The SecurityConfig Class}
+\label{sec:security-config}
+
+\location{File: \texttt{src/main/java/tn/sesame/smartTourism/security/SecurityConfig.java}}
+
+The complete class is reproduced below with annotations keyed to the discussion
+in Sections~\ref{sec:sc-class-annotations} through~\ref{sec:sc-jwt-decoder}.
+
+\begin{lstlisting}[style=javastyle,
+  caption={SecurityConfig -- full source (Spring Boot \bootver{} / Security 6)},
+  label={lst:security-config}]
+package tn.sesame.smartTourism.security;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.access.expression.method.DefaultMethodSecurityExpressionHandler;
+import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchy;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchyImpl;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
+import org.springframework.security.oauth2.jwt.*;
+import org.springframework.security.web.SecurityFilterChain;
+
+import java.util.List;
+
+@Configuration          // (A) Makes this a Spring configuration class
+@EnableWebSecurity      // (B) Activates Spring Security's web support
+@EnableMethodSecurity   // (C) Enables @PreAuthorize / @PostAuthorize
+public class SecurityConfig {
+
+    @Value("${spring.security.oauth2.resourceserver.jwt.jwk-set-uri}")
+    private String jwkSetUri;          // (D)
+
+    @Value("${app.security.expected-issuer}")
+    private String expectedIssuer;     // (E)
+
+    @Value("${app.security.expected-audience}")
+    private String expectedAudience;   // (F)
+
+    private final KeycloakJwtAuthenticationConverter keycloakConverter; // (G)
+
+    public SecurityConfig(KeycloakJwtAuthenticationConverter keycloakConverter) {
+        this.keycloakConverter = keycloakConverter;
+    }
+
+    // (H) Role hierarchy bean
+    @Bean
+    public RoleHierarchy roleHierarchy() {
+        return RoleHierarchyImpl.withDefaultRolePrefix()
+                .role("ADMIN").implies("HOTEL_MANAGER")
+                .role("ADMIN").implies("TOURISM_OPERATOR")
+                .role("HOTEL_MANAGER").implies("TOURIST")
+                .role("TOURISM_OPERATOR").implies("TOURIST")
+                .build();
+    }
+
+    // (I) Inject hierarchy into method security SpEL evaluation
+    @Bean
+    public MethodSecurityExpressionHandler methodSecurityExpressionHandler(
+            RoleHierarchy roleHierarchy) {
+        DefaultMethodSecurityExpressionHandler handler =
+                new DefaultMethodSecurityExpressionHandler();
+        handler.setRoleHierarchy(roleHierarchy);
+        return handler;
+    }
+
+    // (J) The primary SecurityFilterChain
+    @Bean
+    public SecurityFilterChain securityFilterChain(HttpSecurity http)
+            throws Exception {
+        return http
+            .csrf(AbstractHttpConfigurer::disable)             // (K)
+            .sessionManagement(sm ->
+                sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS)) // (L)
+            .authorizeHttpRequests(auth -> auth
+                .requestMatchers(
+                    "/actuator/health", "/actuator/info").permitAll() // (M)
+                .requestMatchers("/api/v1/admin/**")
+                    .hasRole("ADMIN")                                 // (N)
+                .requestMatchers(HttpMethod.GET, "/api/v1/destinations/**")
+                    .hasAnyRole("TOURIST", "TOURISM_AGENT")           // (O)
+                .requestMatchers(HttpMethod.PUT, "/api/v1/hotels/**")
+                    .hasRole("HOTEL_MANAGER")                         // (P)
+                .requestMatchers(HttpMethod.POST, "/api/v1/bookings/**")
+                    .hasRole("TOURIST")                               // (Q)
+                .anyRequest().authenticated()                         // (R)
+            )
+            .oauth2ResourceServer(oauth2 -> oauth2
+                .jwt(jwt -> jwt
+                    .decoder(jwtDecoder())                            // (S)
+                    .jwtAuthenticationConverter(keycloakConverter))   // (T)
+            )
+            .build();
+    }
+
+    // (U) Custom JwtDecoder with issuer + audience validators
+    @Bean
+    public JwtDecoder jwtDecoder() {
+        NimbusJwtDecoder decoder =
+                NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
+
+        OAuth2TokenValidator<Jwt> issuerValidator =
+                JwtValidators.createDefaultWithIssuer(expectedIssuer);
+
+        OAuth2TokenValidator<Jwt> audienceValidator =
+                new JwtClaimValidator<List<String>>(JwtClaimNames.AUD,
+                        aud -> aud != null && aud.contains(expectedAudience));
+
+        decoder.setJwtValidator(
+                new DelegatingOAuth2TokenValidator<>(issuerValidator,
+                                                     audienceValidator));
+        return decoder;
+    }
+}
+\end{lstlisting}
+
+% ------------------------------------------------------------
+\subsection{Class-Level Annotations}
+\label{sec:sc-class-annotations}
+
+\textbf{(A) \texttt{@Configuration}} marks the class as a source of Spring bean
+definitions.  Spring scans it at startup and registers every \texttt{@Bean}
+method.
+
+\textbf{(B) \texttt{@EnableWebSecurity}} activates Spring Security's
+\texttt{WebSecurityConfiguration} and replaces the default auto-configured
+chain.  In Spring Security~6+ it also implies
+\texttt{@Import(WebSecurityConfiguration.class)}.
+
+\textbf{(C) \texttt{@EnableMethodSecurity}} switches on the AOP advice that
+intercepts \texttt{@PreAuthorize} and \texttt{@PostAuthorize} annotations across
+all Spring-managed beans.  It replaces the deprecated
+\texttt{@EnableGlobalMethodSecurity}.
+
+% ------------------------------------------------------------
+\subsection{Injected Properties}
+\label{sec:sc-properties}
+
+\textbf{(D)}, \textbf{(E)}, \textbf{(F)} use \texttt{@Value} to pull values
+from \texttt{application.properties} (or environment variables).  The relevant
+entries are:
+
+\begin{lstlisting}[style=propstyle, caption={Security-related application.properties entries}]
+# (D) Keycloak JWKS endpoint -- Spring downloads public keys from here
+spring.security.oauth2.resourceserver.jwt.jwk-set-uri=\
+  ${KEYCLOAK_JWK_SET_URI:http://localhost:8080/realms/smart-tourism/\
+protocol/openid-connect/certs}
+
+# (E) Expected "iss" claim value
+app.security.expected-issuer=\
+  ${KEYCLOAK_ISSUER_URI:http://localhost:8080/realms/smart-tourism}
+
+# (F) Expected "aud" claim value
+app.security.expected-audience=${KEYCLOAK_EXPECTED_AUDIENCE:smart-tourism-api}
+\end{lstlisting}
+
+\tipBox{%
+  All three values support environment-variable overrides using the
+  \texttt{\$\{VAR:default\}} syntax.  In the \texttt{application-prod.properties}
+  profile the defaults are intentionally absent, forcing the values to be
+  supplied via Docker secrets or Kubernetes \texttt{ConfigMap}/\texttt{Secret}.}
+
+% ------------------------------------------------------------
+\subsection{The Role Hierarchy Bean (H)}
+\label{sec:sc-hierarchy}
+
+\begin{lstlisting}[style=javastyle, caption={Role hierarchy declaration}]
+@Bean
+public RoleHierarchy roleHierarchy() {
+    return RoleHierarchyImpl.withDefaultRolePrefix()
+            .role("ADMIN").implies("HOTEL_MANAGER")
+            .role("ADMIN").implies("TOURISM_OPERATOR")
+            .role("HOTEL_MANAGER").implies("TOURIST")
+            .role("TOURISM_OPERATOR").implies("TOURIST")
+            .build();
+}
+\end{lstlisting}
+
+\why{Without a \texttt{RoleHierarchy} bean, role checks are flat: a user with
+\texttt{ROLE\_ADMIN} would \emph{not} pass a \texttt{hasRole("TOURIST")} check,
+even though an admin should be able to book trips.  The hierarchy makes implied
+roles transitive: \texttt{ADMIN} $\to$ \texttt{HOTEL\_MANAGER} $\to$
+\texttt{TOURIST}.  Note that \texttt{TOURISM\_AGENT} is \textbf{intentionally
+excluded} from the hierarchy: AI agents must never inherit human booking or
+management privileges.}
+
+\concept{The \textbf{role hierarchy} only affects Spring Security's internal
+authority lookups---it does not change what is stored in the JWT.  The Keycloak
+token for an \texttt{ADMIN} user still only contains \texttt{ROLE\_ADMIN}; the
+hierarchy expands it at evaluation time.}
+
+% ------------------------------------------------------------
+\subsection{Injecting Hierarchy into Method Security (I)}
+\label{sec:sc-method-handler}
+
+\begin{lstlisting}[style=javastyle]
+@Bean
+public MethodSecurityExpressionHandler methodSecurityExpressionHandler(
+        RoleHierarchy roleHierarchy) {
+    DefaultMethodSecurityExpressionHandler handler =
+            new DefaultMethodSecurityExpressionHandler();
+    handler.setRoleHierarchy(roleHierarchy);
+    return handler;
+}
+\end{lstlisting}
+
+\mistakeBox{%
+  \textbf{Forgetting this bean is a very common mistake.}  Defining
+  \texttt{RoleHierarchy} alone is not enough---it must be injected into the
+  \texttt{MethodSecurityExpressionHandler} for \texttt{@PreAuthorize} to
+  respect the hierarchy.  Without this bean, an ADMIN calling an endpoint
+  protected by \texttt{@PreAuthorize("hasRole('TOURIST')")} will get a
+  403 Forbidden, even though the HTTP layer would have let them through.}
+
+% ------------------------------------------------------------
+\subsection{The SecurityFilterChain (J--R)}
+\label{sec:sc-filterchain}
+
+\textbf{(K) CSRF disabled.}  Cross-Site Request Forgery protection is relevant
+for browser-based applications that use session cookies.  This API is stateless
+and uses bearer tokens; CSRF attacks are not applicable.  Disabling it removes
+unnecessary overhead.
+
+\textbf{(L) STATELESS session policy.}  Tells Spring Security never to create
+an \texttt{HttpSession}.  Every request must carry its own bearer token.
+This is correct for all REST APIs behind an OAuth2 resource server.
+
+\textbf{(M) Actuator health/info permitted.}  Load balancers and Kubernetes
+liveness probes call \texttt{/actuator/health} without a token.  Blocking them
+would cause false restarts in production.
+
+\textbf{(N) Admin-only paths.}  Any path under \texttt{/api/v1/admin/}
+requires \texttt{ROLE\_ADMIN}.  The role hierarchy does not help here---no other
+role implies \texttt{ADMIN}.
+
+\textbf{(O) Read access to destinations.}  Both \texttt{TOURIST} and
+\texttt{TOURISM\_AGENT} may browse destinations.  Note \texttt{HttpMethod.GET}
+is specified: a \texttt{TOURISM\_AGENT} can only \emph{read} destinations, not
+write them.
+
+\textbf{(P) Hotel management.}  PUT to \texttt{/api/v1/hotels/**} requires
+\texttt{HOTEL\_MANAGER}.  Through the hierarchy, \texttt{ADMIN} also passes
+this check.
+
+\textbf{(Q) Booking creation.}  POST to \texttt{/api/v1/bookings/**} requires
+\texttt{TOURIST}.  Through the hierarchy, \texttt{HOTEL\_MANAGER},
+\texttt{TOURISM\_OPERATOR}, and \texttt{ADMIN} also pass.
+\texttt{TOURISM\_AGENT} does \emph{not}---AI agents must not create bookings
+directly.
+
+\textbf{(R) Catch-all.}  Any request not matched by earlier rules must still
+be authenticated.  This is the safe default: unlisted endpoints are not open.
+
+\warnBox{%
+  Rule ordering matters.  Spring Security evaluates \texttt{requestMatchers}
+  in the order they are declared.  The catch-all \texttt{anyRequest()} must
+  always be last.  Placing a permissive rule after a restrictive one for the
+  same path would silently override the restriction.}
+
+% ------------------------------------------------------------
+\subsection{OAuth2 Resource Server Configuration (S, T)}
+\label{sec:sc-oauth2}
+
+\textbf{(S)} wires in the custom \texttt{JwtDecoder} bean (see
+Section~\ref{sec:sc-jwt-decoder}).
+\textbf{(T)} wires in \texttt{KeycloakJwtAuthenticationConverter} so that
+decoded JWTs are converted to the right \texttt{Authentication} object.
+
+The lambda DSL form \texttt{.jwt(jwt -> jwt.decoder(...).jwtAuthenticationConverter(...))}
+is the Spring Security~6 canonical style.  The deprecated property-based
+alternative (\texttt{spring.security.oauth2.resourceserver.jwt.issuer-uri})
+is not used here because we need the \emph{custom} audience validator.
+
+% ------------------------------------------------------------
+\subsection{The Custom JwtDecoder (U)}
+\label{sec:sc-jwt-decoder}
+
+\begin{lstlisting}[style=javastyle, caption={JwtDecoder with issuer and audience validators}]
+@Bean
+public JwtDecoder jwtDecoder() {
+    // 1. Build a Nimbus-based decoder that fetches JWKS from Keycloak
+    NimbusJwtDecoder decoder =
+            NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
+
+    // 2. Standard issuer validator (checks "iss" claim, exp, nbf)
+    OAuth2TokenValidator<Jwt> issuerValidator =
+            JwtValidators.createDefaultWithIssuer(expectedIssuer);
+
+    // 3. Custom audience validator: "aud" must contain "smart-tourism-api"
+    OAuth2TokenValidator<Jwt> audienceValidator =
+            new JwtClaimValidator<List<String>>(
+                    JwtClaimNames.AUD,
+                    aud -> aud != null && aud.contains(expectedAudience));
+
+    // 4. Compose validators -- both must pass
+    decoder.setJwtValidator(
+            new DelegatingOAuth2TokenValidator<>(issuerValidator, audienceValidator));
+
+    return decoder;
+}
+\end{lstlisting}
+
+\why{The audience validator closes a critical vulnerability.  Without it, a JWT
+issued by the same Keycloak realm for a \emph{different client} (e.g., the
+admin console or a mobile app) could be used to call the Smart Tourism API.
+The \texttt{aud} check ensures only tokens explicitly minted for
+\texttt{smart-tourism-api} are accepted.}
+
+\mistakeBox{%
+  \textbf{Do not use \texttt{JwtValidators.createDefault()}} (without issuer).
+  It only checks expiry.  Using it allows JWTs from \emph{any} realm on your
+  Keycloak instance to authenticate against the Smart Tourism API if the RS256
+  keys happen to match.}
+
+% ------------------------------------------------------------
+\section{Connecting the Dots: application.properties}
+\label{sec:app-properties}
+
+\integration{The security beans depend on three properties.  Here is the full
+mapping:}
+
+\begin{lstlisting}[style=propstyle, caption={Full security-related property block (application.properties)}]
+# --- OAuth2 Resource Server -------------------------------------------
+spring.security.oauth2.resourceserver.jwt.jwk-set-uri=\
+  ${KEYCLOAK_JWK_SET_URI:\
+    http://localhost:8080/realms/smart-tourism/protocol/openid-connect/certs}
+
+# --- Custom validators ------------------------------------------------
+app.security.expected-issuer=\
+  ${KEYCLOAK_ISSUER_URI:http://localhost:8080/realms/smart-tourism}
+app.security.expected-audience=${KEYCLOAK_EXPECTED_AUDIENCE:smart-tourism-api}
+\end{lstlisting}
+
+The environment-variable fallbacks mean you do not need a \texttt{.env} file
+for local development; the defaults point to the standard Keycloak Docker
+address.
+
+% ------------------------------------------------------------
+\section{Testing the Configuration}
+\label{sec:sc-testing}
+
+\testing{Verify the full configuration with an integration test using
+\texttt{@SpringBootTest}.  The project already contains
+\texttt{SecurityConfigurationTests}:}
+
+\begin{lstlisting}[style=javastyle, caption={Existing integration test for SecurityConfig (excerpt)}]
+@SpringBootTest
+class SecurityConfigurationTests {
+
+    @Autowired
+    private RoleHierarchy roleHierarchy;
+
+    @Test
+    void roleHierarchyGrantsAdminImpliedHumanRolesAndIsolatesAiAgent() {
+        Collection<? extends GrantedAuthority> adminAuthorities =
+                roleHierarchy.getReachableGrantedAuthorities(
+                        List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
+
+        Set<String> adminRoles = adminAuthorities.stream()
+                .map(GrantedAuthority::getAuthority)
+                .collect(Collectors.toSet());
+
+        assertThat(adminRoles).contains(
+                "ROLE_ADMIN", "ROLE_HOTEL_MANAGER",
+                "ROLE_TOURISM_OPERATOR", "ROLE_TOURIST");
+
+        // AI agent must remain isolated
+        assertThat(adminRoles).doesNotContain("ROLE_TOURISM_AGENT");
+    }
+}
+\end{lstlisting}
+
+\execution{Run the test suite:}
+\begin{lstlisting}[style=bashstyle]
+mvn test -pl smartTourism \
+  -Dtest=SecurityConfigurationTests \
+  -Dspring.profiles.active=test
+\end{lstlisting}
+
+\expected{All tests green.  If the \texttt{ADMIN} $\to$ \texttt{TOURIST} chain
+is missing, re-read Section~\ref{sec:sc-hierarchy} and verify the
+\texttt{RoleHierarchyImpl} builder calls.}
+
+% ------------------------------------------------------------
+\section{Summary}
+\label{sec:ch03-summary}
+
+\begin{itemize}
+  \item Both security starters (\texttt{spring-boot-starter-security} and
+        \texttt{...oauth2-resource-server}) are confirmed in \texttt{pom.xml}.
+  \item Spring Boot's default security auto-configuration is replaced the
+        moment a \texttt{SecurityFilterChain} bean is present.
+  \item \texttt{SecurityConfig} configures: CSRF off, stateless sessions, URL
+        authorization rules, and an OAuth2 resource server with a custom
+        \texttt{JwtDecoder} and converter.
+  \item The custom \texttt{JwtDecoder} validates \emph{both} the issuer and
+        the audience of every incoming JWT.
+  \item The \texttt{MethodSecurityExpressionHandler} bean is essential to make
+        the role hierarchy work in \texttt{@PreAuthorize} expressions.
+\end{itemize}

@@ -1,0 +1,209 @@
+%% ============================================================
+%% Chapter 4: Keycloak Integration
+%% ============================================================
+\section{Keycloak Integration}
+
+\begin{frame}{Keycloak 26 as Authorization Server}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{Keycloak responsibilities:}
+      \begin{itemize}
+        \item User authentication (login page, MFA)
+        \item Issuing access tokens (JWT) and refresh tokens
+        \item Managing realms, clients, roles
+        \item Exposing JWKS public keys
+        \item Session management and token revocation
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{block}{Realm: smart-tourism}
+        \scriptsize
+        \texttt{Client ID: smart-tourism-api}\\
+        \texttt{Client Roles: (none needed)}\\
+        \texttt{Realm Roles:}\\
+        \quad \texttt{ADMIN}\\
+        \quad \texttt{HOTEL\_MANAGER}\\
+        \quad \texttt{TOURISM\_OPERATOR}\\
+        \quad \texttt{TOURIST}\\
+        \quad \texttt{TOURISM\_AGENT}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Resource Server Configuration (YAML)}
+\begin{lstlisting}[style=YamlStyle,title={application.yml}]
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: >
+            http://localhost:8080/realms/smart-tourism
+            /protocol/openid-connect/certs
+
+app:
+  security:
+    expected-issuer: >
+      http://localhost:8080/realms/smart-tourism
+    expected-audience: smart-tourism-api
+    cors:
+      allowed-origins: http://localhost:3000
+\end{lstlisting}
+  \begin{Important}{No client-secret}
+    Resource Servers do \textbf{not} need a client secret.
+    They only need the JWKS URI to fetch public keys.
+  \end{Important}
+\end{frame}
+
+\begin{frame}[fragile]{NimbusJwtDecoder Setup}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java (excerpt)}]
+@Value("${spring.security.oauth2.resourceserver.jwt.jwk-set-uri}")
+private String jwkSetUri;
+
+@Value("${app.security.expected-issuer}")
+private String expectedIssuer;
+
+@Value("${app.security.expected-audience}")
+private String expectedAudience;
+
+@Bean
+public JwtDecoder jwtDecoder() {
+    NimbusJwtDecoder decoder =
+        NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
+    // ... validators added next slide
+    return decoder;
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{Issuer + Audience Validators}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java -- jwtDecoder() continued}]
+OAuth2TokenValidator<Jwt> issuerValidator =
+    JwtValidators.createDefaultWithIssuer(expectedIssuer);
+
+OAuth2TokenValidator<Jwt> audienceValidator =
+    new JwtClaimValidator<List<String>>(
+        JwtClaimNames.AUD,
+        aud -> aud != null && aud.contains(expectedAudience)
+    );
+
+decoder.setJwtValidator(
+    new DelegatingOAuth2TokenValidator<>(
+        issuerValidator, audienceValidator
+    )
+);
+\end{lstlisting}
+  \vspace{2pt}
+  \begin{KeyConcept}{Audience Validation}
+    Without audience validation, any token from the same
+    Keycloak realm could access \textit{any} service.
+  \end{KeyConcept}
+\end{frame}
+
+\begin{frame}[fragile]{KeycloakJwtAuthenticationConverter -- Overview}
+\begin{lstlisting}[style=JavaStyle,title={KeycloakJwtAuthenticationConverter.java}]
+@Component
+public class KeycloakJwtAuthenticationConverter
+        implements Converter<Jwt, AbstractAuthenticationToken> {
+
+    private final JwtGrantedAuthoritiesConverter scopeConverter =
+        new JwtGrantedAuthoritiesConverter();
+
+    @Override
+    public AbstractAuthenticationToken convert(Jwt jwt) {
+        Collection<GrantedAuthority> scopeAuthorities =
+            Optional.ofNullable(scopeConverter.convert(jwt))
+                    .orElseGet(Set::of);
+        Collection<GrantedAuthority> authorities =
+            Stream.concat(scopeAuthorities.stream(),
+                          extractKeycloakRoles(jwt).stream())
+                  .collect(Collectors.toSet());
+        String name = Optional
+            .ofNullable(jwt.getClaimAsString("preferred_username"))
+            .orElse(jwt.getSubject());
+        return new JwtAuthenticationToken(jwt, authorities, name);
+    }
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{Role Extraction from realm\_access}
+\begin{lstlisting}[style=JavaStyle,title={KeycloakJwtAuthenticationConverter.java (continued)}]
+private Set<GrantedAuthority> extractKeycloakRoles(Jwt jwt) {
+    Set<GrantedAuthority> authorities = new HashSet<>();
+
+    // Realm roles: realm_access.roles -> ROLE_TOURIST etc.
+    Map<String, Object> realmAccess =
+        jwt.getClaim("realm_access");
+    if (realmAccess != null
+            && realmAccess.get("roles") instanceof Collection<?> roles) {
+        roles.forEach(r ->
+            authorities.add(new SimpleGrantedAuthority("ROLE_" + r)));
+    }
+    return authorities;
+}
+\end{lstlisting}
+  \begin{PracticalExample}{TOURIST role mapping}
+    Keycloak claim: \texttt{realm\_access.roles: ["TOURIST"]}\\
+    Spring authority: \texttt{ROLE\_TOURIST}\\
+    Used in: \texttt{hasRole("TOURIST")} $\checkmark$
+  \end{PracticalExample}
+\end{frame}
+
+\begin{frame}{Authentication Flow -- TikZ Overview}
+  \centering
+  \begin{tikzpicture}[
+    box/.style={rectangle,draw=SesameBlue,fill=SesameLightBlue!12,
+                rounded corners=3pt,text width=2.4cm,align=center,
+                minimum height=0.7cm,font=\scriptsize},
+    ext/.style={ellipse,draw=SesameGreen!60!black,fill=SesameGreen!8,
+                text width=2.2cm,align=center,
+                minimum height=0.7cm,font=\scriptsize},
+    arr/.style={-Stealth,SesameBlue,thick},
+    dasharr/.style={-Stealth,SesameGreen!70!black,dashed,thick}
+  ]
+    \node[box,fill=SesameNavy!15] (client) {Client\\Bearer Token};
+    \node[box,right=1.3cm of client] (filter) {BearerToken\\AuthFilter};
+    \node[box,right=1.3cm of filter] (decoder) {Nimbus\\JwtDecoder};
+    \node[ext,above=0.6cm of decoder] (jwks) {Keycloak\\JWKS};
+    \node[box,right=1.3cm of decoder] (conv) {Keycloak\\Converter};
+    \node[box,right=1.3cm of conv] (ctx) {Security\\Context};
+
+    \draw[arr] (client) -- (filter);
+    \draw[arr] (filter) -- node[below,font=\tiny]{parse} (decoder);
+    \draw[arr] (decoder) -- node[below,font=\tiny]{authorities} (conv);
+    \draw[arr] (conv) -- (ctx);
+    \draw[dasharr] (decoder) -- node[right,font=\tiny,align=center,text width=1.5cm]{JWKS fetch (cached)} (jwks);
+  \end{tikzpicture}
+  \vspace{6pt}
+  \small
+  After this flow, every downstream filter and controller
+  can call \texttt{authentication.getPrincipal()} to get the
+  validated \texttt{Jwt} object.
+\end{frame}
+
+\begin{frame}{Security Context After Authentication}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      What is in the \texttt{SecurityContext} after a valid token:
+      \begin{itemize}
+        \item \texttt{authentication.getPrincipal()} $\to$ \texttt{Jwt}
+        \item \texttt{jwt.getSubject()} $\to$ Keycloak user UUID
+        \item \texttt{authentication.getAuthorities()} $\to$
+              \texttt{[ROLE\_TOURIST, SCOPE\_profile]}
+        \item \texttt{authentication.getName()} $\to$
+              \texttt{preferred\_username}
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{Remember}{Subject vs Username}
+        \texttt{jwt.getSubject()} returns the
+        \textbf{UUID} from Keycloak (stored in
+        \texttt{User.keycloakSub}).\\[4pt]
+        \texttt{authentication.getName()} returns
+        \texttt{preferred\_username} (human readable).
+      \end{Remember}
+    \end{column}
+  \end{columns}
+\end{frame}

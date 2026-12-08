@@ -1,0 +1,178 @@
+%% ============================================================
+%% Chapter 9: Exception Handling & ProblemDetail
+%% ============================================================
+\section{Exception Handling}
+
+\begin{frame}[fragile]{RFC 9457 -- Problem Details for HTTP APIs}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{ProblemDetail} is the Spring implementation of
+      RFC 9457 (formerly RFC 7807):
+      \begin{itemize}
+        \item Standard JSON error response format
+        \item Content-Type: \texttt{application/problem+json}
+        \item Fields: \texttt{type}, \texttt{title},
+              \texttt{status}, \texttt{detail}
+        \item Extensible with custom properties
+              (\texttt{timestamp}, trace IDs)
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+\begin{lstlisting}[style=JsonStyle,basicstyle=\ttfamily\tiny]
+{
+  "type": "https://smarttourism
+  .sesame.tn/problems/forbidden",
+  "title": "Forbidden",
+  "status": 403,
+  "detail": "Access is denied",
+  "timestamp": "2026-12-08T..."
+}
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{GlobalExceptionHandler Overview}
+\begin{lstlisting}[style=JavaStyle,title={GlobalExceptionHandler.java}]
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    @ExceptionHandler(ResourceNotFoundException.class)
+    public ProblemDetail handleNotFound(
+            ResourceNotFoundException ex) {
+        ProblemDetail detail = ProblemDetail
+            .forStatusAndDetail(HttpStatus.NOT_FOUND,
+                                ex.getMessage());
+        detail.setTitle("Resource Not Found");
+        detail.setType(URI.create(
+            "https://smarttourism.sesame.tn/problems/not-found"));
+        detail.setProperty("timestamp",
+                           Instant.now().toString());
+        return detail;
+    }
+    // ... other handlers
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{Security Exceptions: 401 vs 403}
+\begin{lstlisting}[style=JavaStyle,title={GlobalExceptionHandler.java}]
+// 401: No valid token / authentication failed
+@ExceptionHandler(AuthenticationException.class)
+public ProblemDetail handleAuth(AuthenticationException ex) {
+    ProblemDetail detail = ProblemDetail
+        .forStatusAndDetail(HttpStatus.UNAUTHORIZED,
+                            "Authentication required");
+    detail.setTitle("Unauthorized");
+    detail.setType(URI.create(
+        "https://smarttourism.sesame.tn/problems/unauthorized"));
+    return detail;
+}
+
+// 403: Valid token, insufficient permissions
+@ExceptionHandler(AccessDeniedException.class)
+public ProblemDetail handleAccessDenied(
+        AccessDeniedException ex) {
+    ProblemDetail detail = ProblemDetail
+        .forStatusAndDetail(HttpStatus.FORBIDDEN,
+                            "Access is denied");
+    detail.setTitle("Forbidden");
+    // ...
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}{401 vs 403 -- The Semantic Difference}
+  \centering
+  \begin{tabular}{lll}
+    \toprule
+    \textbf{Situation} & \textbf{Status} & \textbf{Meaning} \\
+    \midrule
+    No \texttt{Authorization} header & 401 & Who are you? \\
+    Expired JWT & 401 & Re-authenticate \\
+    Invalid JWT signature & 401 & Token not trusted \\
+    Wrong issuer / audience & 401 & Token not for this service \\
+    Valid JWT, wrong role & 403 & You are known, but denied \\
+    Valid JWT, not the owner & 403 & You are known, but denied \\
+    \bottomrule
+  \end{tabular}
+  \vspace{8pt}
+  \begin{KeyConcept}{Important Distinction}
+    \textbf{401} = authentication problem.
+    \textbf{403} = authorization problem.
+    Never return 404 to hide that a resource exists.
+  \end{KeyConcept}
+\end{frame}
+
+\begin{frame}{Security-Aware Error Messages}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{What to include in error responses:}
+      \begin{itemize}
+        \item Generic message (\textit{``Access is denied''})
+        \item Status code and type URI
+        \item Timestamp for correlation
+        \item Correlation ID (\texttt{X-Correlation-ID} header)
+      \end{itemize}
+      \vspace{6pt}
+      \textbf{What to omit:}
+      \begin{itemize}
+        \item Stack traces
+        \item Internal class names
+        \item Database query details
+        \item Which specific field failed security
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{CommonMistake}{Information Leakage}
+        Returning \textit{``User alice does not have
+        HOTEL\_MANAGER role''} reveals your role
+        model to attackers.\\[4pt]
+        Return: \textit{``Access is denied''}
+      \end{CommonMistake}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Custom Problem URIs}
+\begin{lstlisting}[style=JavaStyle,title={GlobalExceptionHandler.java -- type URIs}]
+// Each error type has a unique URI
+// (documentation can live at that URL)
+"https://smarttourism.sesame.tn/problems/not-found"
+"https://smarttourism.sesame.tn/problems/conflict"
+"https://smarttourism.sesame.tn/problems/business-rule"
+"https://smarttourism.sesame.tn/problems/validation"
+"https://smarttourism.sesame.tn/problems/forbidden"
+"https://smarttourism.sesame.tn/problems/unauthorized"
+"https://smarttourism.sesame.tn/problems/internal"
+\end{lstlisting}
+  \begin{PracticalExample}{Client Error Handling}
+    Clients can \texttt{switch} on \texttt{type} URI to
+    display specific, localised error messages without
+    parsing free-text strings.
+  \end{PracticalExample}
+\end{frame}
+
+\begin{frame}{Exception Handling Summary}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \begin{itemize}
+        \item \texttt{@RestControllerAdvice} centralises all
+              exception-to-response mapping
+        \item \texttt{ProblemDetail} follows RFC 9457
+        \item \texttt{AuthenticationException} $\to$ 401
+        \item \texttt{AccessDeniedException} $\to$ 403
+        \item All errors use \texttt{application/problem+json}
+        \item Type URIs allow machine-readable error types
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{Remember}{Filter vs Controller Errors}
+        Authentication failures in filters (missing token)
+        are handled by the \texttt{HttpStatusEntryPoint}
+        in \texttt{SecurityConfig}, \textbf{not} by
+        \texttt{GlobalExceptionHandler}.
+      \end{Remember}
+    \end{column}
+  \end{columns}
+\end{frame}

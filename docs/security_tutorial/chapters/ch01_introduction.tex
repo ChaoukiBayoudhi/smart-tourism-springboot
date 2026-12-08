@@ -1,0 +1,240 @@
+% ============================================================
+%  Chapter 1 -- Introduction to Spring Boot Security
+%  Smart Tourism Platform ~ tn.sesame.smartTourism
+% ============================================================
+\chapter{Introduction to Spring Boot Security}
+\label{ch:introduction}
+
+% ------------------------------------------------------------
+\section{Motivation and Context}
+\label{sec:motivation}
+
+Modern web applications do not live in isolation.  They exchange sensitive
+personal data, process payments, coordinate third-party bookings, and---as in the
+Smart Tourism platform---interact with AI agents on behalf of human travellers.
+Every one of these activities creates attack surface.  A security breach in a
+tourism platform does not merely expose credit-card numbers; it reveals travel
+itineraries, biometric preferences, real-time geo-locations, and the booking
+habits of thousands of users.
+
+\conceptBox{%
+  \textbf{Application Security} is the continuous practice of identifying,
+  mitigating, and monitoring threats that arise from the interaction between
+  software, infrastructure, and its users.  It is not a one-time checkbox; it
+  is a design discipline woven into every layer of the system.}
+
+This tutorial walks you through the security layer of the Smart Tourism backend,
+a Spring~Boot~\bootver{} application written in Java~\javaver{} and built with
+Maven.  The project is located at package root \projpkg{}.  By the end of these
+chapters you will understand not only \emph{what} the security layer does, but
+\emph{why} each design decision was made and \emph{how} to extend it safely.
+
+% ------------------------------------------------------------
+\section{The Smart Tourism Threat Model}
+\label{sec:threat-model}
+
+Before writing a single line of security code the team performed a lightweight
+threat model using the STRIDE framework \cite{owasptop10}.  Table~\ref{tab:stride}
+summarises the most relevant threats for a tourism API.
+
+\begin{table}[H]
+  \centering
+  \caption{STRIDE threat analysis for the Smart Tourism API}
+  \label{tab:stride}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabular}{lll}
+    \hline
+    \textbf{Threat}         & \textbf{Example}                              & \textbf{Mitigation} \\
+    \hline
+    Spoofing                & Fake JWT, stolen token                        & Keycloak RS256 signatures, audience validation \\
+    Tampering               & Altered booking payload                       & Stateless JWT, server-side validation \\
+    Repudiation             & Deny making a booking                         & AuditLog entity, correlation IDs \\
+    Information Disclosure  & Leaking another tourist's itinerary           & \texttt{ownershipGuard} SpEL checks \\
+    Denial of Service       & Flood \texttt{/api/v1/bookings}               & Rate limiting, Actuator health gates \\
+    Elevation of Privilege  & TOURIST calling hotel-management endpoints    & Role hierarchy + \texttt{@PreAuthorize} \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\tipBox{%
+  Run your own STRIDE session early in a project.  Even a one-hour whiteboard
+  session with the team will surface assumptions that become expensive bugs
+  later.}
+
+% ------------------------------------------------------------
+\section{Why Keycloak?}
+\label{sec:why-keycloak}
+
+The Smart Tourism platform delegates \emph{all credential management and token
+issuance} to Keycloak~\kcver{} \cite{keycloakdocs}.  This choice is deliberate
+and deserves explanation.
+
+\begin{itemize}
+  \item \textbf{Credential hygiene.}  Storing raw passwords---even hashed---in an
+        application database creates a high-value target.  Keycloak's dedicated
+        credential store, Argon2 hashing, and brute-force protection are battle-tested.
+  \item \textbf{Standards compliance.}  Keycloak issues OpenID Connect access
+        tokens (JWTs signed with RSA-256) that any standards-compliant resource
+        server can verify without an extra round-trip to Keycloak.
+  \item \textbf{Federation.}  Future requirements such as social login,
+        enterprise LDAP, or multi-factor authentication are configuration
+        changes in Keycloak, not code changes in the Spring application.
+  \item \textbf{AI agent isolation.}  The \texttt{TOURISM\_AGENT} role is
+        assigned to the service-account credentials used by AI travel agents.
+        Keycloak's client-credential grant ensures these machine identities
+        never appear in human login flows.
+\end{itemize}
+
+\mistakeBox{%
+  \textbf{Do not build a homemade login endpoint} that mints JWT tokens inside
+  the Spring Boot application.  The \texttt{User} entity retains a
+  \texttt{password} field (for profile data consistency and testing), but the
+  lab solution never issues tokens from the application code.  Doing so would
+  bypass Keycloak's brute-force protection, audit trail, and session revocation.}
+
+% ------------------------------------------------------------
+\section{OAuth2 Resource Server Pattern}
+\label{sec:oauth2-rs}
+
+The Smart Tourism backend plays the role of an \textbf{OAuth2 Resource Server}.
+Figure~\ref{fig:oauth2-flow} illustrates the token flow.
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[
+      node distance=2.2cm,
+      box/.style={rectangle, draw, rounded corners, minimum width=2.4cm,
+                  minimum height=0.9cm, font=\small, fill=blue!8},
+      arr/.style={->, thick, >=stealth}
+    ]
+    \node[box] (client)  {Mobile App};
+    \node[box, right=2.8cm of client] (kc) {Keycloak};
+    \node[box, right=2.8cm of kc]    (api) {Spring Boot API};
+    \node[box, below=1.6cm of api]   (db)  {PostgreSQL};
+
+    \draw[arr] (client) -- node[above,font=\scriptsize]{1. login}  (kc);
+    \draw[arr] (kc)     -- node[above,font=\scriptsize]{2. JWT}    (client);
+    \draw[arr] (client) -- node[above,font=\scriptsize]{3. Bearer token} (api);
+    \draw[arr] (api)    -- node[right,font=\scriptsize]{4. verify sig (JWKS)} (kc)
+               [bend right=20, dashed];
+    \draw[arr] (api)    -- node[right,font=\scriptsize]{5. query/write} (db);
+  \end{tikzpicture}
+  \caption{OAuth2 Resource Server token flow for the Smart Tourism platform.
+           Step~4 is a one-time public-key fetch cached by Spring Security.}
+  \label{fig:oauth2-flow}
+\end{figure}
+
+The key point is that steps 1 and 2 happen \emph{entirely within Keycloak}.
+The Spring Boot application only participates from step 3 onward.  It
+\textbf{never sees a user's password}.
+
+% ------------------------------------------------------------
+\section{Tutorial Structure and Learning Objectives}
+\label{sec:structure}
+
+This tutorial is structured as follows:
+
+\begin{description}
+  \item[Chapter~\ref{ch:introduction}] (\emph{this chapter}) Context,
+        motivation, threat model, and OAuth2 fundamentals.
+  \item[Chapter 2] Spring Security architecture---the filter chain, the
+        \texttt{SecurityContext}, authentication vs.\ authorisation objects.
+  \item[Chapter 3] Security configuration---pom.xml verification, default
+        behaviour, and a detailed walk-through of the project's
+        \texttt{SecurityConfig}.
+  \item[Chapter 4] User management---the \texttt{User} entity design, the
+        Keycloak/application-database duality, and the empty
+        \texttt{UserController} scaffold.
+  \item[Chapter 5] Roles and permissions---RBAC entities, role hierarchy,
+        \texttt{@PreAuthorize} annotations, and the \texttt{ownershipGuard}
+        SpEL expressions.
+  \item[Chapter 6] Security filters---the filter chain in depth, writing a
+        custom \texttt{OncePerRequestFilter} for correlation ID and audit
+        logging, and registering it safely.
+\end{description}
+
+\obj{After completing all chapters you will be able to:
+\begin{itemize}
+  \item Explain the role of each class in \projpkg{}.security.
+  \item Configure a Spring Security~6+ resource server using the lambda DSL.
+  \item Apply method-level security with \texttt{@PreAuthorize} and
+        custom SpEL beans.
+  \item Write and register a custom security filter for cross-cutting concerns.
+  \item Identify and avoid common Spring Security pitfalls.
+\end{itemize}}
+
+% ------------------------------------------------------------
+\section{Lab Prerequisites and Setup}
+\label{sec:setup}
+
+\subsection{Software Requirements}
+
+\begin{itemize}
+  \item Java~\javaver{} (JDK -- verify with \texttt{java -version})
+  \item Maven 3.9+ (\texttt{mvn -version})
+  \item Docker Desktop (for Keycloak and PostgreSQL containers)
+  \item Your IDE of choice (IntelliJ IDEA recommended)
+\end{itemize}
+
+\subsection{Starting Keycloak and PostgreSQL}
+
+The project ships with a \texttt{docker-compose.yml}.  Start the
+infrastructure with:
+
+\begin{lstlisting}[style=bashstyle, caption={Starting the development infrastructure}]
+# From the project root
+docker compose up -d keycloak postgres
+
+# Verify Keycloak is ready
+curl -s http://localhost:8080/realms/smart-tourism \
+  | python3 -m json.tool | grep realm
+\end{lstlisting}
+
+\warnBox{%
+  Keycloak listens on port~8080 by default.  The Spring Boot application uses
+  port~8081 (see \texttt{server.port=\$\{SERVER\_PORT:8081\}} in
+  \texttt{application.properties}).  If port 8080 is busy on your machine,
+  update the \texttt{KEYCLOAK\_JWK\_SET\_URI} and
+  \texttt{KEYCLOAK\_ISSUER\_URI} environment variables accordingly.}
+
+\subsection{Obtaining a Test Token}
+
+Once Keycloak is running and the \texttt{smart-tourism} realm is imported,
+obtain a bearer token for a test user:
+
+\begin{lstlisting}[style=bashstyle, caption={Obtaining a JWT from Keycloak}]
+TOKEN=$(curl -s -X POST \
+  "http://localhost:8080/realms/smart-tourism/protocol/openid-connect/token" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "grant_type=password" \
+  -d "client_id=smart-tourism-api" \
+  -d "client_secret=<YOUR_SECRET>" \
+  -d "username=alice" \
+  -d "password=alice123" \
+  | jq -r '.access_token')
+
+echo $TOKEN | cut -d. -f2 | base64 -d 2>/dev/null | python3 -m json.tool
+\end{lstlisting}
+
+\tipBox{%
+  Pipe the token through \texttt{jwt.io} or the \texttt{jq} snippet above to
+  inspect its claims before you start debugging a 401.  Verify that
+  \texttt{iss}, \texttt{aud}, and \texttt{realm\_access.roles} look as
+  expected.}
+
+% ------------------------------------------------------------
+\section{Summary}
+\label{sec:ch01-summary}
+
+This chapter established the \emph{why} behind the Smart Tourism security
+architecture:
+
+\begin{itemize}
+  \item Tourism APIs handle sensitive personal data and require a defence-in-depth approach.
+  \item STRIDE analysis guided the choice of Keycloak, role hierarchy, ownership guards, and audit logging.
+  \item The Spring Boot application is a pure \emph{OAuth2 Resource Server}: it verifies tokens but never issues them.
+  \item All credential storage and token minting is delegated to Keycloak.
+\end{itemize}
+
+The next chapter dives inside Spring Security itself, examining the filter
+chain and the objects that travel through it.

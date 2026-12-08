@@ -1,0 +1,175 @@
+%% ============================================================
+%% Chapter 10: Role Hierarchy
+%% ============================================================
+\section{Role Hierarchy}
+
+\begin{frame}{Role Hierarchy Concept}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      Without role hierarchy, \texttt{hasRole('TOURIST')}
+      would fail for a \texttt{HOTEL\_MANAGER} even though
+      managers should be able to do everything tourists can.\\[8pt]
+      \textbf{Role hierarchy} defines implication rules:
+      \begin{itemize}
+        \item \texttt{ADMIN} implies \texttt{HOTEL\_MANAGER}
+        \item \texttt{ADMIN} implies \texttt{TOURISM\_OPERATOR}
+        \item \texttt{HOTEL\_MANAGER} implies \texttt{TOURIST}
+        \item \texttt{TOURISM\_OPERATOR} implies \texttt{TOURIST}
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{KeyConcept}{Implied Roles}
+        A user with \texttt{ROLE\_ADMIN} automatically
+        passes \texttt{hasRole('TOURIST')},
+        \texttt{hasRole('HOTEL\_MANAGER')}, and
+        \texttt{hasRole('TOURISM\_OPERATOR')}.
+      \end{KeyConcept}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{RoleHierarchyImpl Configuration}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java}]
+@Bean
+public RoleHierarchy roleHierarchy() {
+    return RoleHierarchyImpl.withDefaultRolePrefix()
+            .role("ADMIN").implies("HOTEL_MANAGER")
+            .role("ADMIN").implies("TOURISM_OPERATOR")
+            .role("HOTEL_MANAGER").implies("TOURIST")
+            .role("TOURISM_OPERATOR").implies("TOURIST")
+            .build();
+    // Note: TOURISM_AGENT is NOT added here.
+    // This is intentional -- AI agents are isolated.
+}
+
+@Bean
+public MethodSecurityExpressionHandler
+        methodSecurityExpressionHandler(
+            RoleHierarchy roleHierarchy) {
+    DefaultMethodSecurityExpressionHandler handler =
+        new DefaultMethodSecurityExpressionHandler();
+    handler.setRoleHierarchy(roleHierarchy);
+    return handler;
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}{Role Hierarchy -- Visual}
+  \centering
+  \begin{tikzpicture}[
+    role/.style={rectangle,draw=SesameBlue,
+                 fill=SesameLightBlue!15,rounded corners=3pt,
+                 text width=3cm,align=center,
+                 minimum height=0.65cm,font=\small\bfseries},
+    admin/.style={role,fill=SesameNavy!25},
+    isolated/.style={rectangle,draw=SesameRed,
+                     fill=SesameRed!10,rounded corners=3pt,
+                     text width=3cm,align=center,
+                     minimum height=0.65cm,font=\small\bfseries},
+    arr/.style={-Stealth,SesameBlue!70,thick}
+  ]
+    \node[admin] (admin) at (0,0) {ADMIN};
+    \node[role]  (hm) at (-2.5,-1.5) {HOTEL\_MANAGER};
+    \node[role]  (to) at (2.5,-1.5) {TOURISM\_OPERATOR};
+    \node[role,fill=SesameGreen!15] (tourist) at (0,-3) {TOURIST};
+    \node[isolated] (agent) at (5.5,0) {TOURISM\_AGENT};
+    \node[font=\tiny,SesameRed,right=0cm of agent,yshift=-0.9cm]
+      {(isolated)};
+
+    \draw[arr] (admin) -- node[left,font=\scriptsize]{implies} (hm);
+    \draw[arr] (admin) -- node[right,font=\scriptsize]{implies} (to);
+    \draw[arr] (hm) -- node[left,font=\scriptsize]{implies} (tourist);
+    \draw[arr] (to) -- node[right,font=\scriptsize]{implies} (tourist);
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}{TOURISM\_AGENT Isolation}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      \textbf{Why \texttt{TOURISM\_AGENT} is isolated:}
+      \begin{itemize}
+        \item Represents AI service accounts or bots
+        \item Should \textbf{never} be able to book, pay,
+              or manage accommodations
+        \item If included in hierarchy, a compromised AI
+              agent could inherit \texttt{TOURIST} privileges
+        \item Separation of human and machine roles is a
+              security design principle
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{SecurityWarning}{AI Agent Privilege Escalation}
+        Including \texttt{TOURISM\_AGENT} in the hierarchy
+        would allow it to inherit booking rights.
+        The \textbf{isolation is deliberate}: AI agents
+        get read-only access to destinations and hotels
+        only.
+      \end{SecurityWarning}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{MethodSecurityExpressionHandler -- Why It Matters}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java}]
+@Bean
+public MethodSecurityExpressionHandler
+        methodSecurityExpressionHandler(
+            RoleHierarchy roleHierarchy) {
+    DefaultMethodSecurityExpressionHandler handler =
+        new DefaultMethodSecurityExpressionHandler();
+    handler.setRoleHierarchy(roleHierarchy);
+    return handler;
+}
+\end{lstlisting}
+  \begin{Important}{Wire the Hierarchy}
+    Without this bean, \texttt{@PreAuthorize("hasRole(...)")}
+    does \textbf{not} use the role hierarchy. You must
+    explicitly inject the \texttt{RoleHierarchy} into the
+    \texttt{MethodSecurityExpressionHandler}.
+  \end{Important}
+\end{frame}
+
+\begin{frame}{Impact on Authorization Decisions}
+  \centering
+  \begin{tabular}{llc}
+    \toprule
+    \textbf{User Role} & \textbf{Check} & \textbf{Result} \\
+    \midrule
+    \texttt{ADMIN} & \texttt{hasRole('TOURIST')} & \textcolor{SesameGreen!60!black}{$\checkmark$} \\
+    \texttt{ADMIN} & \texttt{hasRole('HOTEL\_MANAGER')} & \textcolor{SesameGreen!60!black}{$\checkmark$} \\
+    \texttt{HOTEL\_MANAGER} & \texttt{hasRole('TOURIST')} & \textcolor{SesameGreen!60!black}{$\checkmark$} \\
+    \texttt{TOURISM\_OPERATOR} & \texttt{hasRole('TOURIST')} & \textcolor{SesameGreen!60!black}{$\checkmark$} \\
+    \texttt{TOURIST} & \texttt{hasRole('HOTEL\_MANAGER')} & \textcolor{SesameRed}{$\times$} \\
+    \texttt{TOURISM\_AGENT} & \texttt{hasRole('TOURIST')} & \textcolor{SesameRed}{$\times$} \\
+    \texttt{TOURISM\_AGENT} & \texttt{hasRole('ADMIN')} & \textcolor{SesameRed}{$\times$} \\
+    \bottomrule
+  \end{tabular}
+  \vspace{6pt}
+  \small
+  Verified by \texttt{SecurityConfigurationTests.roleHierarchyGrantsAdminImpliedHumanRolesAndIsolatesAiAgent()}
+\end{frame}
+
+\begin{frame}{Role Hierarchy Summary}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \begin{itemize}
+        \item \texttt{RoleHierarchyImpl} defines implication
+              rules declaratively
+        \item \texttt{MethodSecurityExpressionHandler} must
+              be wired with the hierarchy for
+              \texttt{@PreAuthorize} to use it
+        \item \texttt{TOURISM\_AGENT} is \textbf{intentionally}
+              absent from the hierarchy
+        \item Hierarchy simplifies controller code --
+              no need to list every implied role
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{Remember}{Human vs Machine}
+        Design separate role hierarchies for human users
+        and AI/service accounts. Never let machine roles
+        inherit human privileges.
+      \end{Remember}
+    \end{column}
+  \end{columns}
+\end{frame}

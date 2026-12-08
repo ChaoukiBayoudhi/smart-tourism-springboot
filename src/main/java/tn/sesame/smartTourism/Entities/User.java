@@ -59,6 +59,13 @@ public class User {
 
     boolean active;
 
+    /**
+     * Keycloak subject ({@code sub}) used for object-level ownership checks.
+     * Distinct from the local primary key so GeneratedValue UUIDs remain stable.
+     */
+    @Column(unique = true)
+    String keycloakSub;
+
     @JsonIgnore
     @Builder.Default
     @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true)

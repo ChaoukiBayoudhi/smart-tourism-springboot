@@ -1,0 +1,439 @@
+% ============================================================
+%  Chapter 4 -- User Management
+%  Smart Tourism Platform ~ tn.sesame.smartTourism
+% ============================================================
+\chapter{User Management}
+\label{ch:user-management}
+
+\obj{By the end of this chapter you will be able to:
+\begin{itemize}
+  \item Explain the dual-identity model of the Smart Tourism platform (Keycloak
+        subject vs.\ application-database user record).
+  \item Describe the purpose of every field in the \texttt{User} entity and
+        explain why the \texttt{password} field is present but
+        \emph{not used} for authentication.
+  \item Understand BCrypt hashing conceptually and know when it is appropriate
+        to use \texttt{PasswordEncoder} in a Keycloak-backed system.
+  \item Extend the empty \texttt{UserController} with a secure
+        \texttt{/api/v1/users/me} endpoint that returns the authenticated
+        caller's profile.
+  \item Implement profile synchronisation between the Keycloak subject and the
+        application database.
+\end{itemize}}
+
+% ------------------------------------------------------------
+\section{The Dual-Identity Model}
+\label{sec:dual-identity}
+
+\concept{The Smart Tourism platform maintains \textbf{two representations} of a
+user:
+\begin{enumerate}
+  \item The \textbf{Keycloak Identity}: the authoritative record in the Keycloak
+        realm.  Keycloak owns the credentials (password hash, MFA device, social
+        login link) and issues JWT access tokens.
+  \item The \textbf{Application User Record}: a row in the \texttt{users} table
+        managed by the \texttt{User} entity.  It holds profile data
+        (name, email, phone, preferences) and links to domain objects
+        (bookings, trips, reviews).
+\end{enumerate}}
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[
+      node distance=1.0cm and 3.5cm,
+      box/.style={rectangle, draw, rounded corners, minimum width=3.6cm,
+                  minimum height=0.8cm, font=\small, fill=blue!8},
+      kc/.style={rectangle, draw, rounded corners, minimum width=3.6cm,
+                 minimum height=0.8cm, font=\small, fill=orange!15},
+      arr/.style={->, thick, >=stealth, dashed}
+    ]
+    \node[kc]  (kc1) {sub (UUID)};
+    \node[kc, below=0.4cm of kc1] (kc2) {username};
+    \node[kc, below=0.4cm of kc2] (kc3) {credential hash};
+    \node[kc, below=0.4cm of kc3] (kc4) {realm\_access.roles};
+    \node[kc, below=0.4cm of kc4] (kc5) {preferred\_username};
+
+    \node[box, right=3.5cm of kc1] (u1) {id (UUID = sub)};
+    \node[box, below=0.4cm of u1]  (u2) {username};
+    \node[box, below=0.4cm of u2]  (u3) {password (BCrypt, unused)};
+    \node[box, below=0.4cm of u3]  (u4) {email};
+    \node[box, below=0.4cm of u4]  (u5) {firstName, lastName, phone};
+
+    \draw[arr] (kc1) -- node[above, font=\scriptsize]{sync} (u1);
+    \draw[arr] (kc2) -- (u2);
+    \draw[arr] (kc5) -- (u2);
+
+    % Labels
+    \node[font=\small\bfseries, above=0.2cm of kc1] {Keycloak Realm};
+    \node[font=\small\bfseries, above=0.2cm of u1]  {PostgreSQL \texttt{users} table};
+  \end{tikzpicture}
+  \caption{Dual-identity model: Keycloak owns credentials; PostgreSQL owns
+           profile and domain associations.}
+  \label{fig:dual-identity}
+\end{figure}
+
+The \texttt{id} column of the \texttt{users} table is set to the same UUID
+as Keycloak's \texttt{sub} claim.  This \textbf{eliminates the need for a join
+table} to link a JWT to a database row: simply call
+\texttt{userRepository.findById(UUID.fromString(jwt.getSubject()))}.
+
+% ------------------------------------------------------------
+\section{The User Entity}
+\label{sec:user-entity}
+
+\location{File: \texttt{src/main/java/tn/sesame/smartTourism/Entities/User.java}}
+
+\begin{lstlisting}[style=javastyle,
+  caption={User entity (key fields with security-relevant comments)},
+  label={lst:user-entity}]
+@Entity
+@Table(name = "users",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "unique_email", columnNames = {"email"})
+        })
+@Inheritance(strategy = InheritanceType.JOINED)   // (A)
+public class User {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    UUID id;    // (B) Should match Keycloak "sub" on first sync
+
+    @NotBlank
+    @Column(nullable = false, unique = true)
+    String username;
+
+    String firstName;
+    String lastName;
+
+    @JsonIgnore           // (C) Never serialise to JSON responses
+    // Password strength validated on RegisterRequest (plain text).
+    // After hashing the stored value will not match @Pattern.
+    // In Keycloak-backed deployments, credential storage is delegated.
+    String password;      // (D) BCrypt hash stored here if needed; see Section~4.3
+
+    @Email @NotBlank
+    @Column(nullable = false)
+    String email;
+
+    @Pattern(regexp = "\\d{8}", message = "phone must contain exactly 8 digits")
+    String phone;
+
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+    LocalDateTime createdAt;
+
+    boolean active;
+
+    @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true)
+    List<UserRole> userRoles = new ArrayList<>();   // (E) See Chapter 5
+
+    // ... consents, notifications, auditLogs omitted for brevity
+}
+\end{lstlisting}
+
+\textbf{(A) JOINED inheritance} supports future subclasses such as
+\texttt{Tourist}, \texttt{HotelManager}, or \texttt{TourismOperator}.
+Each subclass gets its own table with only its extra columns; common fields stay
+in \texttt{users}.
+
+\textbf{(B) The UUID primary key} matches the Keycloak \texttt{sub} claim.
+On first login the application creates a \texttt{User} row with
+\texttt{id = UUID.fromString(sub)}.  On subsequent logins it looks up the
+existing row.
+
+\textbf{(C) \texttt{@JsonIgnore}} on \texttt{password} ensures that even if a
+serialisation misconfiguration exposes the \texttt{User} object in a response,
+the hash is never transmitted.
+
+\textbf{(D)} The password field is discussed in detail in Section~\ref{sec:bcrypt}.
+
+\textbf{(E)} The \texttt{userRoles} list links to the RBAC model explained in
+Chapter~5.
+
+% ------------------------------------------------------------
+\section{BCrypt and the Password Field}
+\label{sec:bcrypt}
+
+\concept{\textbf{BCrypt} is an adaptive password-hashing algorithm based on the
+Blowfish cipher.  Its defining characteristics are:
+\begin{itemize}
+  \item A tunable \emph{cost factor} (work factor) that makes brute-force
+        attacks computationally expensive.
+  \item A built-in random 128-bit \emph{salt} embedded in the hash output,
+        preventing rainbow-table attacks.
+  \item A fixed 60-character output format: \texttt{\$2a\$12\$<salt><hash>}.
+\end{itemize}}
+
+\why{Even in a Keycloak-backed system the application may need to hash passwords
+in edge cases: test data loading, B2B partner accounts that do not have a
+Keycloak identity, or offline import scenarios.  Storing the BCrypt hash in
+\texttt{User.password} keeps that path open without compromising the main flow.}
+
+Spring Security provides \texttt{BCryptPasswordEncoder}:
+
+\begin{lstlisting}[style=javastyle, caption={BCrypt usage in Spring Security (conceptual -- not the Lab solution)}]
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+
+// In a @Configuration class -- declare as a @Bean for injection
+@Bean
+public PasswordEncoder passwordEncoder() {
+    // Cost factor 12: ~250ms per hash on modern hardware (good balance)
+    return new BCryptPasswordEncoder(12);
+}
+
+// In a service -- hashing a plain-text password before persisting
+public User createOfflineUser(RegisterRequest request) {
+    String hash = passwordEncoder.encode(request.getPassword());
+    return User.builder()
+            .username(request.getUsername())
+            .email(request.getEmail())
+            .password(hash)   // Store the BCrypt hash, never plain text
+            .active(true)
+            .build();
+}
+
+// Verifying a plain-text password against a stored hash
+public boolean checkPassword(String plain, String storedHash) {
+    return passwordEncoder.matches(plain, storedHash);
+    // BCryptPasswordEncoder.matches() extracts the salt from storedHash
+    // automatically -- no need to store salt separately.
+}
+\end{lstlisting}
+
+\mistakeBox{%
+  \textbf{The Lab solution does NOT implement a login endpoint that mints
+  tokens.}  Using \texttt{BCryptPasswordEncoder} inside a
+  \texttt{/api/v1/auth/login} endpoint that returns a self-signed JWT would
+  completely bypass Keycloak's brute-force protection, audit trail, session
+  management, and MFA.  The correct flow is: clients authenticate with
+  Keycloak; the Spring Boot API only verifies the resulting JWT.}
+
+\tipBox{%
+  If you need to seed test users into Keycloak programmatically, use Keycloak's
+  Admin REST API (\texttt{POST /admin/realms/\{realm\}/users}) rather than the
+  application database.  This keeps credential management centralised.}
+
+% ------------------------------------------------------------
+\section{User Registration Flow}
+\label{sec:registration-flow}
+
+In the production flow, user registration is handled by Keycloak's built-in
+registration UI or an external identity provider.  The Spring Boot application
+creates the application-database record \textbf{lazily on first API call}:
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[
+      node distance=0.5cm,
+      jwstep/.style={rectangle, draw, rounded corners, fill=green!10,
+                   minimum width=7cm, minimum height=0.65cm, font=\small},
+      cond/.style={diamond, draw, fill=yellow!25, minimum width=1.8cm,
+                   minimum height=0.65cm, font=\scriptsize, text width=2.2cm,
+                   align=center},
+      arr/.style={->, thick, >=stealth}
+    ]
+    \node[jwstep]  (s1) {1.\ User registers via Keycloak};
+    \node[jwstep, below=of s1] (s2) {2.\ User logs in, Keycloak issues JWT};
+    \node[jwstep, below=of s2] (s3) {3.\ Client calls \texttt{GET /api/v1/users/me}};
+    \node[cond, below=0.6cm of s3] (c1) {User row exists in DB?};
+    \node[jwstep, below right=0.6cm and 0.3cm of c1] (s5)
+          {5.\ Return existing profile};
+    \node[jwstep, below left=0.6cm and 0.3cm of c1]  (s4)
+          {4.\ Create User from JWT claims};
+
+    \draw[arr] (s1) -- (s2);
+    \draw[arr] (s2) -- (s3);
+    \draw[arr] (s3) -- (c1);
+    \draw[arr] (c1) -- node[above,font=\scriptsize]{No}  (s4);
+    \draw[arr] (c1) -- node[above,font=\scriptsize]{Yes} (s5);
+    \draw[arr] (s4) -- (s5);
+  \end{tikzpicture}
+  \caption{Lazy user-record creation on first API call.}
+  \label{fig:registration-flow}
+\end{figure}
+
+% ------------------------------------------------------------
+\section{Extending UserController}
+\label{sec:user-controller}
+
+\location{File: \texttt{src/main/java/tn/sesame/smartTourism/web/UserController.java}}
+
+The existing controller scaffold is empty.  Below is the implementation of the
+\texttt{GET /api/v1/users/me} endpoint, which is the recommended first endpoint
+to build because it exercises the full JWT $\to$ Principal $\to$ DB lookup
+pipeline.
+
+\subsection{Objective}
+\obj{Implement \texttt{GET /api/v1/users/me} so that an authenticated user can
+retrieve their own profile, triggering lazy creation if the record does not yet
+exist.}
+
+\subsection{Concept}
+\concept{Spring MVC can inject \texttt{Authentication} (or its subtype
+\texttt{JwtAuthenticationToken}) directly into controller method parameters.
+No manual \texttt{SecurityContextHolder} call is required.}
+
+\subsection{Why}
+\why{The \texttt{/me} endpoint pattern is a universal self-service profile
+endpoint.  It never requires a user ID in the path---the identity comes from the
+JWT---so it cannot be used to enumerate or access other users' records.}
+
+\subsection{Implementation}
+
+\begin{lstlisting}[style=javastyle,
+  caption={UserController -- /api/v1/users/me endpoint},
+  label={lst:user-controller}]
+package tn.sesame.smartTourism.web;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.*;
+import tn.sesame.smartTourism.Services.UserService;
+import tn.sesame.smartTourism.dto.UserResponse;
+import tn.sesame.smartTourism.dto.UserUpdateRequest;
+
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api/v1/users")  // Note: moved from "/users" to match SecurityConfig
+@RequiredArgsConstructor
+public class UserController {
+
+    private final UserService userService;
+
+    /**
+     * Returns the authenticated caller's profile.
+     * Uses @AuthenticationPrincipal Jwt for clean, testable access to JWT claims.
+     */
+    @GetMapping("/me")
+    public ResponseEntity<UserResponse> getMyProfile(@AuthenticationPrincipal Jwt jwt) {
+        UUID sub = UUID.fromString(jwt.getSubject());
+        UserResponse profile = userService.getOrCreateUser(sub, jwt);
+        return ResponseEntity.ok(profile);
+    }
+
+    /**
+     * Allows the authenticated user to update their own display name and phone.
+     * They cannot change their own roles or email (Keycloak owns those).
+     */
+    @PatchMapping("/me")
+    public ResponseEntity<UserResponse> updateMyProfile(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestBody UserUpdateRequest request) {
+        UUID sub = UUID.fromString(jwt.getSubject());
+        UserResponse updated = userService.updateProfile(sub, request);
+        return ResponseEntity.ok(updated);
+    }
+}
+\end{lstlisting}
+
+\subsection{Explanation}
+
+\texttt{@AuthenticationPrincipal Jwt jwt} is the cleanest way to inject the
+parsed JWT into a controller method.  Spring Security resolves it from the
+\texttt{SecurityContext} automatically.  Compared to injecting the full
+\texttt{Authentication}, it is more concise and signals the intent clearly.
+
+The \texttt{UserService.getOrCreateUser} method implements the lazy-creation
+logic:
+
+\begin{lstlisting}[style=javastyle, caption={UserService -- getOrCreateUser}]
+@Transactional
+public UserResponse getOrCreateUser(UUID sub, Jwt jwt) {
+    return userRepository.findById(sub)
+            .map(userMapper::toResponse)
+            .orElseGet(() -> {
+                User newUser = User.builder()
+                        .id(sub)                                       // Keycloak sub
+                        .username(jwt.getClaimAsString("preferred_username"))
+                        .email(jwt.getClaimAsString("email"))
+                        .firstName(jwt.getClaimAsString("given_name"))
+                        .lastName(jwt.getClaimAsString("family_name"))
+                        .active(true)
+                        .build();
+                return userMapper.toResponse(userRepository.save(newUser));
+            });
+}
+\end{lstlisting}
+
+\subsection{Integration}
+\integration{The controller sits behind \texttt{anyRequest().authenticated()} in
+\texttt{SecurityConfig}.  No additional path rule is needed; every authenticated
+user can call \texttt{/api/v1/users/me}.  The endpoint does \emph{not} appear in
+the explicit URL rules, so it falls into the catch-all.}
+
+\subsection{Execution}
+\execution{Start the application and call the endpoint with a valid token:}
+\begin{lstlisting}[style=bashstyle]
+curl -s -H "Authorization: Bearer $TOKEN" \
+  http://localhost:8081/api/v1/users/me | python3 -m json.tool
+\end{lstlisting}
+
+\subsection{Expected Result}
+\expected{On first call: a \texttt{201 Created} (or \texttt{200 OK} with
+newly created record) containing the user's profile fields populated from the
+JWT claims.  On subsequent calls: the same \texttt{200 OK} from the database
+row.}
+
+\subsection{Common Mistakes}
+\mistakeBox{%
+  \begin{itemize}
+    \item \textbf{Using String instead of UUID for the sub:}
+          \texttt{jwt.getSubject()} returns a \texttt{String}; remember to
+          parse it with \texttt{UUID.fromString()} before querying the
+          repository.
+    \item \textbf{Injecting Authentication instead of Jwt:}  Both work, but
+          if you inject \texttt{Authentication} you must cast the principal:
+          \texttt{(Jwt) auth.getPrincipal()}.  \texttt{@AuthenticationPrincipal Jwt}
+          is cleaner.
+    \item \textbf{Mapping \texttt{/users/me} instead of \texttt{/api/v1/users/me}:}
+          The \texttt{SecurityConfig} protects \texttt{/api/v1/**}.  Endpoints
+          outside this prefix fall through to \texttt{anyRequest().authenticated()},
+          which still requires a token, but they miss any future path-specific
+          rules you add.
+  \end{itemize}}
+
+% ------------------------------------------------------------
+\section{Securing the Admin User Listing}
+\label{sec:admin-user-list}
+
+Listing all users is an administrative operation.  It should require
+\texttt{ROLE\_ADMIN} both at the HTTP level (via \texttt{SecurityConfig}) and at
+the method level (via \texttt{@PreAuthorize}) for defence in depth.
+
+\begin{lstlisting}[style=javastyle, caption={Admin-only user listing endpoint}]
+@GetMapping
+@PreAuthorize("hasRole('ADMIN')")
+public ResponseEntity<List<UserResponse>> listAllUsers() {
+    return ResponseEntity.ok(userService.findAll());
+}
+\end{lstlisting}
+
+\tipBox{%
+  Applying \texttt{@PreAuthorize} even when the HTTP layer already restricts
+  access provides \textbf{defence in depth}: if a future configuration change
+  mistakenly opens the URL pattern, the method-level annotation still blocks
+  unauthorised access.}
+
+% ------------------------------------------------------------
+\section{Summary}
+\label{sec:ch04-summary}
+
+\begin{itemize}
+  \item The Smart Tourism platform uses a dual-identity model: Keycloak owns
+        credentials and tokens; PostgreSQL owns profile data and domain links.
+  \item The \texttt{User} entity's \texttt{id} is set to the Keycloak
+        \texttt{sub} UUID, enabling a direct lookup with no extra join table.
+  \item The \texttt{password} field holds a BCrypt hash for edge cases but is
+        never used in the main Keycloak-backed authentication flow.
+  \item \texttt{@AuthenticationPrincipal Jwt} is the preferred way to access
+        JWT claims in controllers.
+  \item The \texttt{/api/v1/users/me} endpoint implements lazy user-record
+        creation, the recommended first endpoint to build.
+\end{itemize}
+
+The next chapter builds on the \texttt{UserRole} relationship and introduces
+the full RBAC model with \texttt{@PreAuthorize} and \texttt{ownershipGuard}
+SpEL expressions.

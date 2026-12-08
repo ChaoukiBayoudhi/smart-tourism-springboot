@@ -1,0 +1,202 @@
+%% ============================================================
+%% Chapter 5: SecurityConfig Deep Dive
+%% ============================================================
+\section{SecurityConfig Deep Dive}
+
+\begin{frame}[fragile]{Class-Level Annotations}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java}]
+@Configuration
+@EnableWebSecurity
+@EnableMethodSecurity
+public class SecurityConfig {
+    // ...
+}
+\end{lstlisting}
+  \begin{columns}
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \item \texttt{@EnableWebSecurity} -- activates the
+              \texttt{SecurityFilterChain} bean scanning
+        \item \texttt{@EnableMethodSecurity} -- enables
+              \texttt{@PreAuthorize} and \texttt{@PostAuthorize}
+              on controller methods
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{Important}{EnableMethodSecurity}
+        Without \texttt{@EnableMethodSecurity},
+        \texttt{@PreAuthorize} annotations are silently
+        \textbf{ignored} -- no error, no protection.
+      \end{Important}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{CSRF -- Disabled for REST APIs}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java -- securityFilterChain()}]
+return http
+    .csrf(AbstractHttpConfigurer::disable)
+    // ...
+\end{lstlisting}
+  \vspace{4pt}
+  \textbf{Why CSRF is safe to disable here:}
+  \begin{itemize}
+    \item Our API is consumed by clients that use
+          \texttt{Authorization: Bearer <token>}
+    \item Bearer tokens cannot be sent by browsers in
+          cross-site form submissions (the CSRF vector)
+    \item We use \textbf{STATELESS} sessions -- no session
+          cookies that could be hijacked
+  \end{itemize}
+  \begin{CommonMistake}{When to Keep CSRF}
+    If your Spring Boot app serves HTML forms with session
+    cookies, \textbf{keep CSRF enabled}. Disabling it on
+    a form-based app is a critical vulnerability.
+  \end{CommonMistake}
+\end{frame}
+
+\begin{frame}[fragile]{STATELESS Session Management}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java}]
+.sessionManagement(sm ->
+    sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+\end{lstlisting}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \textbf{Effects of STATELESS:}
+      \begin{itemize}
+        \item No \texttt{HttpSession} is created or used
+        \item No \texttt{JSESSIONID} cookie is set
+        \item Every request must carry a valid JWT
+        \item \texttt{SecurityContext} is populated and
+              cleared per-request
+        \item Scales horizontally without session replication
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{KeyConcept}{Stateless REST}
+        Each HTTP request is fully self-contained.
+        The JWT carries identity and roles.
+        No server-side session state exists.
+      \end{KeyConcept}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Exception Handling in Filter Chain}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java -- exception handling}]
+.exceptionHandling(ex -> ex
+    .authenticationEntryPoint(
+        new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))
+    .accessDeniedHandler((req, resp, e) -> {
+        resp.setStatus(HttpStatus.FORBIDDEN.value());
+        resp.setContentType("application/problem+json");
+        resp.getWriter().write(
+            "{\"title\":\"Forbidden\","
+            + "\"status\":403,"
+            + "\"detail\":\"Access is denied\"}"
+        );
+    })
+)
+\end{lstlisting}
+  \begin{itemize}
+    \item Missing/invalid token $\to$ \textbf{401} (via \texttt{HttpStatusEntryPoint})
+    \item Valid token, insufficient role $\to$ \textbf{403} (Problem+JSON)
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{URL Authorization Rules -- Part 1}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java -- authorizeHttpRequests}]
+.authorizeHttpRequests(auth -> auth
+    // Public health/info endpoints
+    .requestMatchers("/actuator/health",
+                     "/actuator/info").permitAll()
+    // Admin-only
+    .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
+    // Destinations: all authenticated roles
+    .requestMatchers(HttpMethod.GET, "/api/v1/destinations/**")
+        .hasAnyRole("TOURIST","TOURISM_AGENT",
+                    "TOURISM_OPERATOR","ADMIN","HOTEL_MANAGER")
+    // ...
+)
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{URL Authorization Rules -- Part 2}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java -- authorizeHttpRequests (continued)}]
+    // Hotel updates: manager or admin
+    .requestMatchers(HttpMethod.PUT, "/api/v1/hotels/**")
+        .hasAnyRole("HOTEL_MANAGER", "ADMIN")
+    // Create booking: tourists only
+    .requestMatchers(HttpMethod.POST, "/api/v1/bookings")
+        .hasRole("TOURIST")
+    // Other booking routes: any authenticated user
+    // (fine-grained via @PreAuthorize)
+    .requestMatchers("/api/v1/bookings/**")
+        .authenticated()
+    // Everything else
+    .anyRequest().authenticated()
+\end{lstlisting}
+  \begin{Remember}{Layered Authorization}
+    URL rules provide coarse-grained protection.
+    Method-level \texttt{@PreAuthorize} provides
+    fine-grained ownership checks.
+  \end{Remember}
+\end{frame}
+
+\begin{frame}[fragile]{oauth2ResourceServer Configuration}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java}]
+.oauth2ResourceServer(oauth2 -> oauth2
+    .jwt(jwt -> jwt
+        .decoder(jwtDecoder())
+        .jwtAuthenticationConverter(keycloakConverter)
+    )
+)
+\end{lstlisting}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      \begin{itemize}
+        \item \texttt{decoder(jwtDecoder())} -- uses our custom
+              \texttt{NimbusJwtDecoder} with iss/aud validators
+        \item \texttt{jwtAuthenticationConverter(keycloakConverter)}
+              -- uses \texttt{KeycloakJwtAuthenticationConverter}
+              to extract realm roles
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{PracticalExample}{Why custom decoder?}
+        Spring Boot auto-configures a default decoder,
+        but it does \textbf{not} add audience validation.
+        We override it to add \texttt{aud} checking.
+      \end{PracticalExample}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{SecurityFilterChain -- Full Picture}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      The \texttt{securityFilterChain} bean configures:
+      \begin{enumerate}
+        \item CSRF disabled
+        \item CORS from \texttt{CorsConfig} bean
+        \item STATELESS sessions
+        \item Custom 401/403 exception handlers
+        \item URL authorization rules
+        \item JWT Resource Server with custom decoder
+              and role converter
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{block}{Constructor Injection}
+        \scriptsize
+        \texttt{SecurityConfig} receives
+        \texttt{KeycloakJwtAuthenticationConverter}
+        via constructor injection:
+        \vspace{4pt}
+        \texttt{public SecurityConfig(\\
+        \quad KeycloakJwtAuthentication\\
+        \quad Converter keycloakConverter) \{}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}

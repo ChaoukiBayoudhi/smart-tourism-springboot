@@ -1,0 +1,433 @@
+% ============================================================================
+% Chapter 8 --- OAuth 2.0 and OpenID Connect
+% Smart Tourism --- Spring Boot \bootver\ Security Guide
+% ============================================================================
+
+\chapter{OAuth 2.0 and OpenID Connect with Keycloak}
+\label{ch:oauth2_oidc}
+
+\begin{conceptBoxEnv}{Chapter Objectives}
+\begin{itemize}[leftmargin=*]
+  \item Distinguish OAuth~2.0 (authorization) from OpenID Connect (identity).
+  \item Name and explain the four OAuth~2.0 roles.
+  \item Understand the Authorization Code, Authorization Code + PKCE, and
+        Client Credentials flows --- and why ROPC must never be used.
+  \item Configure Keycloak~\kcver\ as the Authorization Server for Smart Tourism.
+  \item Map the Spring Boot configuration to the OAuth~2.0 Resource Server role.
+\end{itemize}
+\end{conceptBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{OAuth 2.0 and OpenID Connect --- The Distinction}
+% -------------------------------------------------------------------------
+
+These two standards are frequently confused because they are almost always
+used together.
+
+\begin{longtable}{@{}lll@{}}
+\toprule
+\textbf{Aspect} & \textbf{OAuth~2.0 (\cite{rfc6749})} & \textbf{OpenID Connect} \\
+\midrule
+Purpose        & Delegated \emph{authorization}       & Federated \emph{authentication/identity} \\
+Tokens         & Access token (+ optional refresh)    & ID token (+ access token) \\
+Token format   & Opaque or JWT                        & Always JWT \\
+Key endpoint   & Token endpoint                       & \texttt{/userinfo}, discovery doc \\
+Answers        & ``What may the client do?''          & ``Who is the user?'' \\
+\bottomrule
+\end{longtable}
+
+\begin{conceptBoxEnv}{OIDC Is Built on Top of OAuth~2.0}
+OpenID Connect adds an \emph{ID token} to the OAuth~2.0 token response and
+defines a \texttt{/userinfo} endpoint. It does not replace OAuth~2.0 --- it
+extends it. Keycloak speaks both; Smart Tourism uses both: OAuth~2.0 for
+API authorization and OIDC for user identity~\cite{oidccore}.
+\end{conceptBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{OAuth 2.0 Roles}
+% -------------------------------------------------------------------------
+
+The specification defines four roles:
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Resource Owner (RO)} --- the end user who owns the data
+        (e.g., a traveler's bookings).
+  \item \textbf{Resource Server (RS)} --- the API that hosts the protected
+        resources. \textbf{Spring Boot is the RS} in Smart Tourism.
+  \item \textbf{Client} --- the application requesting access on behalf of the
+        RO (e.g., the React SPA, mobile app, or Postman during development).
+  \item \textbf{Authorization Server (AS)} --- issues tokens after successfully
+        authenticating the user. \textbf{Keycloak is the AS} in Smart Tourism.
+\end{enumerate}
+
+\begin{tipBoxEnv}{Spring Boot Can Play Multiple Roles --- but Not Here}
+Spring Security supports OAuth2 Login (Client role), OAuth2 Resource Server
+(RS role), and Authorization Server (AS role, via the separate Spring
+Authorization Server project). In Smart Tourism, Spring Boot plays
+\textbf{only the Resource Server role}. It does \emph{not} log users in and
+does \emph{not} issue tokens. Never confuse these three roles when
+configuring the application.
+\end{tipBoxEnv}
+
+\begin{tikzpicture}[
+  node distance=1.5cm and 2.0cm,
+  box/.style={draw=sesameNavy, fill=sesameLight, rounded corners=4pt,
+              minimum width=2.8cm, minimum height=1.1cm, align=center,
+              font=\small\bfseries},
+  hilite/.style={draw=sesameTeal, fill=sesameTealBg, rounded corners=4pt,
+                 minimum width=2.8cm, minimum height=1.1cm, align=center,
+                 font=\small\bfseries},
+  arr/.style={-{Stealth}, thick, color=sesameBlue},
+  note/.style={font=\tiny\itshape, color=sesameSlate}
+]
+\node[box]    (ro)     {Resource Owner\\(Traveler)};
+\node[box,    right=2.5cm of ro]  (client) {Client\\(SPA / Mobile)};
+\node[hilite, below=1.6cm of client] (as) {Keycloak \kcver\\(Auth Server)};
+\node[hilite, below=1.6cm of ro]  (rs)    {\textbf{Spring Boot}\\(Resource Server)};
+
+\draw[arr] (ro) -- node[above,note]{owns resources} (client);
+\draw[arr] (client) -- node[right,note]{auth request} (as);
+\draw[arr] (as) -- node[below,note]{access token} (client);
+\draw[arr] (client) -- node[above,note]{Bearer token} (rs);
+\draw[arr] (as.west) -- node[below,note]{JWK Set} (rs.east);
+\end{tikzpicture}
+
+% -------------------------------------------------------------------------
+\section{OAuth 2.0 Flows}
+% -------------------------------------------------------------------------
+
+\subsection{Authorization Code Flow}
+
+The recommended flow for applications with a server-side backend that can
+keep secrets~\cite{rfc6749}:
+
+\begin{enumerate}[leftmargin=*]
+  \item Client redirects the browser to Keycloak with \texttt{response\_type=code}.
+  \item User authenticates and consents.
+  \item Keycloak redirects back with a one-time \texttt{code}.
+  \item Client exchanges the code for tokens (server-to-server POST).
+  \item Client stores the access token (and optionally refresh token).
+\end{enumerate}
+
+\begin{lstlisting}[style=bashstyle,caption={Step 4 -- Exchange code for token}]
+POST /realms/smart-tourism/protocol/openid-connect/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=authorization_code
+&code=SplxlOBeZQQYbYS6WxSbIA
+&redirect_uri=https://app.example.com/callback
+&client_id=smart-tourism-web
+&client_secret=CLIENT_SECRET
+\end{lstlisting}
+
+\subsection{Authorization Code + PKCE Flow}
+
+Proof Key for Code Exchange (PKCE,~\cite{rfc7636}) protects public clients
+(SPAs, mobile apps) that cannot securely store a \texttt{client\_secret}.
+PKCE adds a \texttt{code\_verifier} / \texttt{code\_challenge} pair to prevent
+authorization-code interception attacks.
+
+\begin{lstlisting}[style=bashstyle,caption={PKCE -- Step 1 (request with code\_challenge)}]
+# Client generates a random verifier and hashes it
+code_verifier="dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+code_challenge=$(echo -n "$code_verifier" | sha256sum | base64 | tr '+/' '-_' | tr -d '=')
+
+GET /realms/smart-tourism/protocol/openid-connect/auth
+  ?response_type=code
+  &client_id=smart-tourism-spa
+  &redirect_uri=http://localhost:3000/callback
+  &code_challenge=$code_challenge
+  &code_challenge_method=S256
+\end{lstlisting}
+
+\begin{lstlisting}[style=bashstyle,caption={PKCE -- Step 2 (exchange with verifier)}]
+POST /realms/smart-tourism/protocol/openid-connect/token
+grant_type=authorization_code
+&code=RECEIVED_CODE
+&redirect_uri=http://localhost:3000/callback
+&client_id=smart-tourism-spa
+&code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
+\end{lstlisting}
+
+\subsection{Client Credentials Flow}
+
+Machine-to-machine communication where no user is involved (e.g., a backend
+service calling Smart Tourism APIs):
+
+\begin{lstlisting}[style=bashstyle,caption={Client Credentials -- obtain token}]
+curl -s -X POST \
+  http://localhost:8080/realms/smart-tourism/protocol/openid-connect/token \
+  -d "grant_type=client_credentials" \
+  -d "client_id=internal-service" \
+  -d "client_secret=SERVICE_SECRET" \
+  | jq .access_token
+\end{lstlisting}
+
+\subsection{Resource Owner Password Credentials (ROPC) --- Prohibited}
+
+\begin{warnBoxEnv}{ROPC Must Never Be Used}
+The Resource Owner Password Credentials grant passes user credentials
+directly to the client application and then to the Authorization Server.
+This:
+\begin{itemize}[leftmargin=*]
+  \item Exposes user passwords to the client application.
+  \item Prevents the use of MFA.
+  \item Cannot use PKCE.
+  \item Is deprecated in OAuth 2.1 (\cite{rfc9700}).
+\end{itemize}
+The Smart Tourism project \textbf{must not use ROPC}. Use the Authorization
+Code + PKCE flow for user-facing clients.
+\end{warnBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{Keycloak Configuration for Smart Tourism}
+% -------------------------------------------------------------------------
+
+\subsection{Realm Setup}
+
+A \emph{realm} is an isolated tenant in Keycloak. All Smart Tourism entities
+live in the \texttt{smart-tourism} realm.
+
+\begin{lstlisting}[style=bashstyle,caption={Access Keycloak Admin Console}]
+# Start Keycloak (via Docker Compose --- see docker-compose.yml)
+docker compose up -d keycloak
+
+# Navigate to Admin Console
+open http://localhost:8080/admin
+# Default credentials in docker-compose.yml:
+#   KEYCLOAK_ADMIN=admin / KEYCLOAK_ADMIN_PASSWORD=admin_password
+\end{lstlisting}
+
+\begin{enumerate}[leftmargin=*]
+  \item Create realm \texttt{smart-tourism}.
+  \item Under \textit{Realm Settings $\rightarrow$ Tokens}, set:
+    \begin{itemize}
+      \item Access Token Lifespan: 5 minutes (security default)
+      \item Refresh Token Max Reuse: 0 (each refresh token is single-use)
+    \end{itemize}
+\end{enumerate}
+
+\subsection{Client Configuration}
+
+\begin{lstlisting}[style=javastyle,language={},caption={Keycloak client settings for \texttt{smart-tourism-api}}]
+Client ID:            smart-tourism-api
+Client Protocol:      openid-connect
+Access Type:          confidential   (bearer-only for the Spring Boot RS)
+Root URL:             http://localhost:8081
+Valid Redirect URIs:  http://localhost:8081/*
+Web Origins:          http://localhost:3000  (SPA dev server)
+Service Accounts:     Enabled (for client credentials flow)
+\end{lstlisting}
+
+\begin{tipBoxEnv}{Bearer-Only vs.\ Confidential Client}
+For the Spring Boot Resource Server, the client can be set to
+\texttt{bearer-only} in older Keycloak versions. In Keycloak~\kcver\ with the
+new Admin UI, configure Standard Flow and Direct Access Grants as needed
+per client, but set the Spring Boot app to only validate bearer tokens ---
+it should never redirect users to Keycloak.
+\end{tipBoxEnv}
+
+\subsection{Realm Roles}
+
+Create the following roles under \textit{Realm Roles}:
+
+\begin{lstlisting}[style=javastyle,language={},caption={Smart Tourism realm roles}]
+ROLE_ADMIN          -> full access, all operations
+ROLE_GUIDE          -> manage attractions; read bookings of their tours
+ROLE_TRAVELER       -> create/read own bookings; read attractions
+ROLE_GUEST          -> read-only public attractions (unauthenticated or basic)
+\end{lstlisting}
+
+Assign roles to users under \textit{Users $\rightarrow$ Role Mappings}.
+
+\subsection{Scopes and Audience Mapper}
+
+The audience (\texttt{aud}) claim must contain \texttt{smart-tourism-api}
+for the Spring Boot validator to accept tokens. Configure this via a
+Protocol Mapper:
+
+\begin{enumerate}[leftmargin=*]
+  \item Navigate to \textit{Clients $\rightarrow$ smart-tourism-api $\rightarrow$ Client Scopes}.
+  \item Add a mapper of type \texttt{Audience}.
+  \item Set \textit{Included Client Audience} to \texttt{smart-tourism-api}.
+  \item Set \textit{Add to access token}: \texttt{true}.
+\end{enumerate}
+
+\begin{lstlisting}[style=javastyle,language={},caption={Resulting JWT audience claim}]
+"aud": ["smart-tourism-api"]
+\end{lstlisting}
+
+% -------------------------------------------------------------------------
+\section{Spring Boot as Resource Server}
+% -------------------------------------------------------------------------
+
+\subsection{Dependency}
+
+\begin{lstlisting}[style=xmlstyle,caption={pom.xml -- OAuth2 Resource Server dependency}]
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-oauth2-resource-server</artifactId>
+</dependency>
+\end{lstlisting}
+
+This transitively brings in:
+\begin{itemize}[leftmargin=*]
+  \item \texttt{spring-security-oauth2-resource-server}
+  \item \texttt{spring-security-oauth2-jose} (Nimbus JOSE + JWT library)
+\end{itemize}
+
+\subsection{SecurityConfig --- Resource Server Configuration}
+
+\begin{lstlisting}[style=javastyle,caption={SecurityConfig.java -- OAuth2 Resource Server setup}]
+@Configuration
+@EnableWebSecurity
+@EnableMethodSecurity(prePostEnabled = true)
+public class SecurityConfig {
+
+    @Value("${spring.security.oauth2.resourceserver.jwt.jwk-set-uri}")
+    private String jwkSetUri;
+
+    @Bean
+    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+        http
+            // 1. Disable CSRF --- stateless REST API uses bearer tokens
+            .csrf(AbstractHttpConfigurer::disable)
+
+            // 2. Stateless session --- no HttpSession created
+            .sessionManagement(sm ->
+                sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+
+            // 3. Authorization rules
+            .authorizeHttpRequests(auth -> auth
+                .requestMatchers("/actuator/health").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/v1/attractions/**").authenticated()
+                .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
+                .anyRequest().authenticated()
+            )
+
+            // 4. Configure as JWT Resource Server
+            .oauth2ResourceServer(rs -> rs
+                .jwt(jwt -> jwt
+                    .decoder(jwtDecoder())
+                    .jwtAuthenticationConverter(
+                        new KeycloakJwtAuthenticationConverter())
+                )
+            );
+
+        return http.build();
+    }
+
+    @Bean
+    public JwtDecoder jwtDecoder() {
+        NimbusJwtDecoder decoder = NimbusJwtDecoder
+            .withJwkSetUri(jwkSetUri).build();
+
+        OAuth2TokenValidator<Jwt> issuer =
+            JwtValidators.createDefaultWithIssuer(
+                "http://localhost:8080/realms/smart-tourism");
+
+        OAuth2TokenValidator<Jwt> audience =
+            new JwtClaimValidator<List<String>>(
+                JwtClaimNames.AUD,
+                aud -> aud != null && aud.contains("smart-tourism-api"));
+
+        decoder.setJwtValidator(
+            new DelegatingOAuth2TokenValidator<>(issuer, audience));
+
+        return decoder;
+    }
+}
+\end{lstlisting}
+
+\begin{conceptBoxEnv}{What \texttt{oauth2ResourceServer().jwt()} does}
+\begin{itemize}[leftmargin=*]
+  \item Installs \texttt{BearerTokenAuthenticationFilter} in the filter chain.
+  \item The filter extracts the \texttt{Authorization: Bearer <token>} header.
+  \item Passes the raw token to \texttt{JwtDecoder} for signature + claims validation.
+  \item On success, sets a \texttt{JwtAuthenticationToken} in the
+        \texttt{SecurityContext}.
+  \item On failure, returns \texttt{401 Unauthorized} with
+        \texttt{WWW-Authenticate: Bearer error="invalid\_token"}.
+\end{itemize}
+\end{conceptBoxEnv}
+
+\subsection{What Spring Boot Does NOT Do (Resource Server Role)}
+
+\begin{mistakeBoxEnv}{Common Misconceptions}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Spring Boot does not redirect to Keycloak login.} That is
+        the OAuth2 Login (Client) role, not the Resource Server role.
+  \item \textbf{Spring Boot does not issue tokens.} Keycloak does.
+  \item \textbf{Spring Boot does not store sessions.} It is stateless.
+  \item \textbf{Do not add \texttt{oauth2Login()}} to \texttt{SecurityConfig}
+        unless you explicitly want the application to act as an OAuth2 Client
+        (browser login), which is not the architecture for this project.
+\end{itemize}
+\end{mistakeBoxEnv}
+
+% -------------------------------------------------------------------------
+\section{OIDC Discovery Document}
+% -------------------------------------------------------------------------
+
+Keycloak publishes a standard OIDC discovery document that clients can use
+to auto-configure themselves:
+
+\begin{lstlisting}[style=bashstyle,caption={Fetch the OIDC discovery document}]
+curl -s http://localhost:8080/realms/smart-tourism/.well-known/openid-configuration \
+  | jq '{issuer, jwks_uri, token_endpoint, authorization_endpoint}'
+\end{lstlisting}
+
+Expected output:
+\begin{lstlisting}[style=javastyle,language={},caption={Discovery document excerpt}]
+{
+  "issuer": "http://localhost:8080/realms/smart-tourism",
+  "jwks_uri": "http://localhost:8080/realms/smart-tourism/protocol/openid-connect/certs",
+  "token_endpoint": "http://localhost:8080/realms/smart-tourism/protocol/openid-connect/token",
+  "authorization_endpoint": "http://localhost:8080/realms/smart-tourism/protocol/openid-connect/auth"
+}
+\end{lstlisting}
+
+The \texttt{issuer} value must match exactly the value configured in
+\texttt{application.properties}. A trailing slash mismatch causes
+\texttt{401 Unauthorized}.
+
+% -------------------------------------------------------------------------
+\section{Summary}
+% -------------------------------------------------------------------------
+
+\begin{tipBoxEnv}{OAuth2 / OIDC Architecture in Smart Tourism}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Keycloak} is the Authorization Server \emph{and} OpenID Provider.
+  \item \textbf{Spring Boot} is the stateless OAuth2 Resource Server.
+  \item \textbf{Clients} (SPA, mobile, Postman) use Authorization Code + PKCE.
+  \item \textbf{Machine clients} use the Client Credentials flow.
+  \item \textbf{ROPC is forbidden} in all scenarios.
+  \item JWT audience \textbf{must} contain \texttt{smart-tourism-api}.
+  \item Issuer \textbf{must} match exactly \texttt{http://localhost:8080/realms/smart-tourism}.
+\end{itemize}
+\end{tipBoxEnv}
+
+\begin{exerciseBoxEnv}{Exercise 8.1 --- End-to-End Token Flow}
+\obj{Obtain a token from Keycloak and call the Smart Tourism API.}
+\begin{enumerate}[leftmargin=*]
+  \item Start both services: \texttt{docker compose up -d keycloak} and
+        \texttt{./mvnw spring-boot:run}.
+  \item Obtain a token with Client Credentials (replace \texttt{CLIENT\_SECRET}):
+\begin{lstlisting}[style=bashstyle]
+TOKEN=$(curl -s -X POST \
+  http://localhost:8080/realms/smart-tourism/protocol/openid-connect/token \
+  -d "grant_type=client_credentials&client_id=smart-tourism-api\
+&client_secret=CLIENT_SECRET" | jq -r .access_token)
+\end{lstlisting}
+  \item Call the API with the token:
+\begin{lstlisting}[style=bashstyle]
+curl -H "Authorization: Bearer $TOKEN" \
+  http://localhost:8081/api/v1/attractions
+\end{lstlisting}
+  \item Try without the token and confirm you receive \texttt{401}.
+  \item Try with a deliberately expired token (modify \texttt{exp} with
+        jwt.io) and confirm \texttt{401}.
+\end{enumerate}
+\expected{Authenticated call returns data; unauthenticated calls return
+  \texttt{401 Unauthorized}.}
+\end{exerciseBoxEnv}
