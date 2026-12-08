@@ -209,6 +209,137 @@ public RoleHierarchy roleHierarchy() {
   \end{enumerate}
 \end{frame}
 
+%% ============================================================
+%% Complete live configuration classes (commented for classroom)
+%% ============================================================
+
+\begin{frame}{Complete Configuration Map}
+  \textbf{Three pieces work together:}
+  \begin{enumerate}
+    \item \texttt{application.properties} -- JWKS URL, issuer, audience, CORS origins
+    \item \texttt{CorsConfig} -- browser cross-origin rules
+    \item \texttt{SecurityConfig} -- filter chain, roles, JWT decoder
+  \end{enumerate}
+  \vspace{4pt}
+  Related helper (already studied in Chapter~4):\\
+  \texttt{KeycloakJwtAuthenticationConverter} -- maps Keycloak roles to
+  \texttt{ROLE\_*}.\\[4pt]
+  \begin{Remember}{Source of truth}
+    These slides mirror the live classes under
+    \texttt{tn.sesame.smartTourism.security} and
+    \texttt{tn.sesame.smartTourism.config}.
+  \end{Remember}
+\end{frame}
+
+\begin{frame}[fragile]{application.properties -- Security Settings}
+\lstinputlisting[
+  style=PropertiesStyle,
+  title={listings/application-security.properties}
+]{listings/application-security.properties}
+\end{frame}
+
+\begin{frame}[fragile]{CorsConfig -- Full Class (1/2)}
+\lstinputlisting[
+  style=JavaStyle,
+  title={CorsConfig.java (live, commented)},
+  firstline=5,
+  lastline=32
+]{listings/CorsConfig.java}
+\end{frame}
+
+\begin{frame}[fragile]{CorsConfig -- Full Class (2/2)}
+\lstinputlisting[
+  style=JavaStyle,
+  title={CorsConfig.java (continued)},
+  firstline=33,
+  lastline=54
+]{listings/CorsConfig.java}
+  \begin{Important}{Why CORS is a security config}
+    Without an allow-list, browsers block the SPA -- or worse,
+    a wildcard origin with credentials over-trusts the web.
+  \end{Important}
+\end{frame}
+
+\begin{frame}[fragile]{SecurityConfig -- Header \& Fields}
+\lstinputlisting[
+  style=JavaStyle,
+  title={SecurityConfig.java -- annotations and injected values},
+  firstline=5,
+  lastline=33
+]{listings/SecurityConfig.java}
+\end{frame}
+
+\begin{frame}[fragile]{SecurityConfig -- Role Hierarchy Beans}
+\lstinputlisting[
+  style=JavaStyle,
+  title={SecurityConfig.java -- hierarchy + method security wiring},
+  firstline=35,
+  lastline=60
+]{listings/SecurityConfig.java}
+\end{frame}
+
+\begin{frame}[fragile]{SecurityConfig -- Filter Chain (CSRF to 403)}
+\lstinputlisting[
+  style=JavaStyle,
+  title={securityFilterChain() -- start},
+  firstline=62,
+  lastline=88
+]{listings/SecurityConfig.java}
+\end{frame}
+
+\begin{frame}[fragile]{SecurityConfig -- URL Rules + Resource Server}
+\lstinputlisting[
+  style=JavaStyle,
+  title={securityFilterChain() -- authorize + oauth2},
+  firstline=89,
+  lastline=117
+]{listings/SecurityConfig.java}
+\end{frame}
+
+\begin{frame}[fragile]{SecurityConfig -- JwtDecoder}
+\lstinputlisting[
+  style=JavaStyle,
+  title={jwtDecoder() -- JWKS + iss + aud},
+  firstline=119,
+  lastline=140
+]{listings/SecurityConfig.java}
+\end{frame}
+
+\begin{frame}[fragile]{KeycloakJwtAuthenticationConverter (recap)}
+\lstinputlisting[
+  style=JavaStyle,
+  title={KeycloakJwtAuthenticationConverter.java -- convert()},
+  firstline=12,
+  lastline=40
+]{listings/KeycloakJwtAuthenticationConverter.java}
+\end{frame}
+
+\begin{frame}{How the Config Pieces Connect}
+  \centering
+  \begin{tikzpicture}[
+    box/.style={rectangle,draw=SesameBlue,fill=SesameLightBlue!12,
+                rounded corners=2pt,align=center,font=\scriptsize\bfseries,
+                text width=2.4cm,minimum height=0.75cm},
+    arr/.style={-Stealth,SesameBlue,thick}
+  ]
+    \node[box] (props) {application\\properties};
+    \node[box,right=0.7cm of props] (cors) {CorsConfig};
+    \node[box,right=0.7cm of cors] (sec) {Security\\Config};
+    \node[box,right=0.7cm of sec] (conv) {Keycloak\\Converter};
+    \node[box,below=0.7cm of sec,fill=SesameGreen!15] (req) {Each HTTP\\request};
+    \draw[arr] (props) -- (cors);
+    \draw[arr] (props) -- (sec);
+    \draw[arr] (cors) -- (sec);
+    \draw[arr] (conv) -- (sec);
+    \draw[arr] (sec) -- (req);
+  \end{tikzpicture}
+  \vspace{6pt}
+  \small
+  Properties feed URLs/claims into \texttt{SecurityConfig}.
+  \texttt{CorsConfig} answers browser preflights.
+  The converter fills \texttt{ROLE\_*} after JWT verification.
+\end{frame}
+
 \begin{frame}{\ChapterExercisesTitle}
   \begin{enumerate}
     \item \textbf{Comprehension:} Why disable CSRF for this API?

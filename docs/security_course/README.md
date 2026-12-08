@@ -19,13 +19,18 @@ docs/security_course/
 ├── VALIDATION_REPORT.md         # Prior compile report
 ├── ENHANCEMENT_REPORT.md        # Enrichment summary (after rebuild)
 ├── INSTRUCTOR_SOLUTIONS.md      # Exercise answers (instructors only)
+├── listings/                            # Commented classroom copies of live config
+│   ├── SecurityConfig.java
+│   ├── CorsConfig.java
+│   ├── KeycloakJwtAuthenticationConverter.java
+│   └── application-security.properties
 ├── chapters/
 │   ├── ch01_introduction.tex
 │   ├── ch02_architecture.tex
 │   ├── ch02b_classic_auth_contrast.tex   # Contrast only — not Lab path
 │   ├── ch03_jwt_oauth2.tex
 │   ├── ch04_keycloak.tex                 # Progressive converter teaching
-│   ├── ch05_security_config.tex          # Progressive SecurityFilterChain
+│   ├── ch05_security_config.tex          # Progressive + full annotated configs
 │   ├── ch06_method_security.tex
 │   ├── ch07_ownership_guard.tex
 │   ├── ch08_cors_csrf.tex

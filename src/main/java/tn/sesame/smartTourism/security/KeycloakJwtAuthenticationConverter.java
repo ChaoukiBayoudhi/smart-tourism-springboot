@@ -5,6 +5,7 @@ import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.stereotype.Component;
@@ -20,10 +21,10 @@ import java.util.stream.Stream;
 /**
  * Translates a verified Keycloak JWT into a Spring Security authentication object.
  *
- * <p>Why this class exists: Spring's default JWT converter only understands
+ * <p><b>Problem this solves:</b> Spring's default JWT converter understands
  * OAuth2 <em>scopes</em> (often as {@code SCOPE_...}). Keycloak stores application
  * roles under nested claims such as {@code realm_access.roles}. Without this
- * converter, {@code hasRole('ADMIN')} would never match a Keycloak role.
+ * converter, {@code hasRole('TOURIST')} never matches — even with a valid token.
  *
  * <p>After conversion, controllers can use normal Spring expressions:
  * {@code hasRole('TOURIST')}, {@code hasRole('ADMIN')}, etc.
@@ -31,7 +32,7 @@ import java.util.stream.Stream;
 @Component
 public class KeycloakJwtAuthenticationConverter implements Converter<Jwt, AbstractAuthenticationToken> {
 
-    /** Keeps standard scope → {@code SCOPE_...} authorities from the JWT. */
+    // Keeps standard OAuth2 scopes as SCOPE_... authorities
     private final JwtGrantedAuthoritiesConverter scopeConverter = new JwtGrantedAuthoritiesConverter();
 
     /**
@@ -42,18 +43,21 @@ public class KeycloakJwtAuthenticationConverter implements Converter<Jwt, Abstra
      */
     @Override
     public AbstractAuthenticationToken convert(Jwt jwt) {
+        // 1) Read scopes from the token (openid, profile, ...)
         Collection<GrantedAuthority> scopeAuthorities = Optional.ofNullable(scopeConverter.convert(jwt))
                 .orElseGet(Set::of);
-        // Merge scopes and Keycloak roles into one authority set for this request.
+
+        // 2) Merge scopes WITH Keycloak realm/client roles into one authority set
         Collection<GrantedAuthority> authorities = Stream.concat(
                 scopeAuthorities.stream(),
                 extractKeycloakRoles(jwt).stream()
         ).collect(Collectors.toSet());
 
-        // Prefer the human-readable username; fall back to the stable subject (sub).
+        // 3) Prefer human-readable username; fall back to stable Keycloak subject (sub)
         String principalName = Optional.ofNullable(jwt.getClaimAsString("preferred_username"))
                 .orElse(jwt.getSubject());
 
+        // 4) This Authentication object is stored in the SecurityContext for the request
         return new JwtAuthenticationToken(jwt, authorities, principalName);
     }
 
@@ -65,14 +69,14 @@ public class KeycloakJwtAuthenticationConverter implements Converter<Jwt, Abstra
      *   <li>Client roles for {@code smart-tourism-api} → {@code ROLE_CLIENT_<name>}</li>
      * </ul>
      *
-     * <p>Spring's {@code hasRole('ADMIN')} automatically looks for {@code ROLE_ADMIN},
+     * <p>Spring's {@code hasRole('ADMIN')} looks for {@code ROLE_ADMIN},
      * so we must add the {@code ROLE_} prefix ourselves.
      */
     private Set<GrantedAuthority> extractKeycloakRoles(Jwt jwt) {
         Set<GrantedAuthority> authorities = new HashSet<>();
 
-        // Typical Keycloak claim shape:
-        // "realm_access": { "roles": ["TOURIST", "ADMIN", ...] }
+        // Realm roles: "TOURIST" → ROLE_TOURIST
+        // Claim shape: "realm_access": { "roles": ["TOURIST", "ADMIN", ...] }
         Map<String, Object> realmAccess = jwt.getClaim("realm_access");
         if (realmAccess != null && realmAccess.get("roles") instanceof Collection<?> roles) {
             roles.forEach(r -> authorities.add(new SimpleGrantedAuthority("ROLE_" + r)));
