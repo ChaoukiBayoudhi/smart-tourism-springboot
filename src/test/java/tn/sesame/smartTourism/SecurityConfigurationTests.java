@@ -22,6 +22,10 @@ import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+/**
+ * Focused unit-style checks for security building blocks
+ * (role hierarchy + ownership guard) without going through HTTP.
+ */
 @SpringBootTest
 class SecurityConfigurationTests {
 
@@ -34,6 +38,10 @@ class SecurityConfigurationTests {
     @Autowired
     private AccommodationRepository accommodationRepository;
 
+    /**
+     * ADMIN inherits human roles down the ladder, but never TOURISM_AGENT.
+     * An agent with only TOURISM_AGENT reaches no human booking roles.
+     */
     @Test
     void roleHierarchyGrantsAdminImpliedHumanRolesAndIsolatesAiAgent() {
         Collection<? extends GrantedAuthority> adminAuthorities =
@@ -54,6 +62,10 @@ class SecurityConfigurationTests {
         assertThat(agentRoles).containsExactly("ROLE_TOURISM_AGENT");
     }
 
+    /**
+     * Same role (HOTEL_MANAGER), different JWT subjects:
+     * only the owner whose {@code sub} matches {@code managerSub} may modify.
+     */
     @Test
     @Transactional
     void ownershipGuardBlocksUnauthorizedHotelManagerBola() {

@@ -181,3 +181,36 @@ public ResponseEntity<AccommodationResponse> create(
     business logic.
   \end{Remember}
 \end{frame}
+
+\begin{frame}{SpEL Cheat Sheet (Smart Tourism)}
+  \small
+  \begin{tabular}{@{}p{0.42\textwidth}p{0.50\textwidth}@{}}
+    \toprule
+    \textbf{Expression} & \textbf{Meaning} \\
+    \midrule
+    \texttt{hasRole('ADMIN')}
+      & Caller has \texttt{ROLE\_ADMIN} (or implied) \\
+    \texttt{hasAnyRole('A','B')}
+      & At least one role matches \\
+    \texttt{isAuthenticated()}
+      & Valid Authentication present \\
+    \texttt{\#hotelId}
+      & Method argument named \texttt{hotelId} \\
+    \texttt{authentication}
+      & Current \texttt{Authentication} object \\
+    \texttt{@ownershipGuard....}
+      & Call Spring bean method (BOLA) \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{\ChapterExercisesTitle}
+  \begin{enumerate}
+    \item \textbf{Comprehension:} URL rules vs \texttt{@PreAuthorize} --- one difference.
+    \item \textbf{Code reading:} In hotel \texttt{update}, why is \texttt{ADMIN}
+          allowed without ownership?
+    \item \textbf{Practical:} Restrict \texttt{DELETE /destinations/\{id\}} to ADMIN only
+          (already true --- justify with SpEL).
+    \item \textbf{Challenge:} Write SpEL so a tourist reads only their booking id.
+  \end{enumerate}
+\end{frame}

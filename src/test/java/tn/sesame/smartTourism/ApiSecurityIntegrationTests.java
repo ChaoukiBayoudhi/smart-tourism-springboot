@@ -22,6 +22,20 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * End-to-end HTTP security checks with MockMvc.
+ *
+ * <p>We do <b>not</b> call a real Keycloak. Instead,
+ * {@code .with(jwt()...)} installs a fake authenticated JWT into the
+ * SecurityContext — enough to exercise roles, agent isolation, and BOLA.
+ *
+ * <p>Remember the HTTP meanings used here:
+ * <ul>
+ *   <li>401 — anonymous / no usable token</li>
+ *   <li>403 — authenticated but role or ownership forbids the action</li>
+ *   <li>200 / 201 — allowed</li>
+ * </ul>
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Transactional
@@ -48,6 +62,7 @@ class ApiSecurityIntegrationTests {
                 .active(true)
                 .build());
 
+        // Hotel owned by manager-owner-sub — used for the happy-path BOLA test.
         Accommodation owned = accommodationRepository.save(Accommodation.builder()
                 .name("Carthage Palace")
                 .category("HOTEL")
@@ -57,6 +72,7 @@ class ApiSecurityIntegrationTests {
                 .build());
         ownedHotelId = owned.getId();
 
+        // Different owner — the attacker manager must not be able to update this one.
         Accommodation other = accommodationRepository.save(Accommodation.builder()
                 .name("Other Hotel")
                 .category("HOTEL")
@@ -67,12 +83,14 @@ class ApiSecurityIntegrationTests {
         otherHotelId = other.getId();
     }
 
+    /** No Authorization header → Resource Server rejects with 401. */
     @Test
     void destinationsWithoutToken_returnsUnauthorized() throws Exception {
         mockMvc.perform(get("/api/v1/destinations"))
                 .andExpect(status().isUnauthorized());
     }
 
+    /** Tourist role may read the destination catalogue. */
     @Test
     void destinationsWithTourist_returnsOk() throws Exception {
         mockMvc.perform(get("/api/v1/destinations")
@@ -81,6 +99,7 @@ class ApiSecurityIntegrationTests {
                 .andExpect(status().isOk());
     }
 
+    /** AI agent may also read destinations (explicitly allowed). */
     @Test
     void destinationsWithAgent_returnsOk() throws Exception {
         mockMvc.perform(get("/api/v1/destinations")
@@ -89,6 +108,7 @@ class ApiSecurityIntegrationTests {
                 .andExpect(status().isOk());
     }
 
+    /** Tourist calling an admin-only route → 403 (authenticated but forbidden). */
     @Test
     void adminApproveWithTourist_returnsForbidden() throws Exception {
         mockMvc.perform(post("/api/v1/admin/operators/" + UUID.randomUUID() + "/approve")
@@ -97,6 +117,10 @@ class ApiSecurityIntegrationTests {
                 .andExpect(status().isForbidden());
     }
 
+    /**
+     * Agent isolation: TOURISM_AGENT must not create bookings even if it tries.
+     * Role hierarchy intentionally does not grant TOURIST powers to agents.
+     */
     @Test
     void createBookingWithAgent_returnsForbidden() throws Exception {
         String body = """
@@ -110,6 +134,7 @@ class ApiSecurityIntegrationTests {
                 .andExpect(status().isForbidden());
     }
 
+    /** Owner manager (sub matches managerSub) may update their hotel. */
     @Test
     void hotelUpdateByOwner_returnsOk() throws Exception {
         String body = """
@@ -123,6 +148,10 @@ class ApiSecurityIntegrationTests {
                 .andExpect(status().isOk());
     }
 
+    /**
+     * Classic BOLA attempt: same HOTEL_MANAGER role, but JWT subject does not
+     * own {@code otherHotelId} → ownership guard returns false → 403.
+     */
     @Test
     void hotelUpdateByOtherManager_returnsForbidden() throws Exception {
         String body = """
@@ -138,6 +167,7 @@ class ApiSecurityIntegrationTests {
                 .andExpect(status().isForbidden());
     }
 
+    /** Tourism operators may create destinations. */
     @Test
     void createDestinationAsOperator_returnsCreated() throws Exception {
         String body = """
@@ -151,4 +181,3 @@ class ApiSecurityIntegrationTests {
                 .andExpect(status().isCreated());
     }
 }
-

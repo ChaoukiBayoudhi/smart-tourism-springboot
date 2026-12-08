@@ -252,6 +252,29 @@
   \end{columns}
 \end{frame}
 
+\begin{frame}{Protected Request Lifecycle}
+  \centering
+  \begin{tikzpicture}[
+    box/.style={rectangle,draw=SesameBlue,fill=SesameLightBlue!12,
+                rounded corners=2pt,text width=2.15cm,align=center,
+                minimum height=0.62cm,font=\scriptsize\bfseries},
+    arr/.style={-Stealth,SesameBlue,thick}
+  ]
+    \node[box] (a) {Client\\Bearer};
+    \node[box,right=0.4cm of a] (b) {Extract\\token};
+    \node[box,right=0.4cm of b] (c) {Verify\\JWKS};
+    \node[box,right=0.4cm of c] (d) {Check\\iss/aud};
+    \node[box,right=0.4cm of d] (e) {Map\\roles};
+    \node[box,right=0.4cm of e,fill=SesameGreen!15] (f) {Authorize\\+ handle};
+    \draw[arr] (a)--(b)--(c)--(d)--(e)--(f);
+  \end{tikzpicture}
+  \vspace{6pt}
+  \begin{KeyConcept}{JWT is not encryption}
+    Payload is Base64Url --- readable to anyone holding the token.
+    Confidentiality needs TLS; integrity needs the signature.
+  \end{KeyConcept}
+\end{frame}
+
 \begin{frame}{JWT Best Practices}
   \begin{columns}
     \begin{column}{0.48\textwidth}
@@ -261,19 +284,27 @@
         \item Use \texttt{RS256} or \texttt{ES256} (asymmetric)
         \item Keep tokens short-lived (15 min access)
         \item Use refresh tokens for long sessions
-        \item Store tokens in \texttt{HttpOnly} cookies (web)
+        \item Prefer Authorization Code + PKCE for public clients
       \end{itemize}
     \end{column}
     \begin{column}{0.48\textwidth}
       \textbf{Don't:}
       \begin{itemize}
         \item Never use \texttt{alg: none}
-        \item Never store sensitive data in JWT payload
-              (it is Base64, not encrypted)
-        \item Never use \texttt{HS256} with a shared secret
-              in multi-service systems
+        \item Never store secrets in JWT payload
+              (Base64 $\neq$ encryption)
+        \item Never mint access tokens in Spring Boot (Lab)
         \item Never skip audience validation
       \end{itemize}
     \end{column}
   \end{columns}
+\end{frame}
+
+\begin{frame}{\ChapterExercisesTitle}
+  \begin{enumerate}
+    \item \textbf{Comprehension:} Name the four OAuth2 roles in our setup.
+    \item \textbf{Code reading:} Which claim stores Keycloak realm roles?
+    \item \textbf{Practical:} Write the JWKS URL for realm \texttt{smart-tourism}.
+    \item \textbf{Challenge:} Explain why \texttt{alg: none} is catastrophic.
+  \end{enumerate}
 \end{frame}

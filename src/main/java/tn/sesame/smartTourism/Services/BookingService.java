@@ -23,6 +23,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * Booking workflow: create, list mine, cancel.
+ *
+ * <p><b>Pricing rule:</b> unit prices are taken from the database offering,
+ * never trusted from the client JSON. That stops OWASP-style price tampering.
+ *
+ * <p>The tourist attached to a booking comes from the JWT (via
+ * {@link UserService#resolveOrCreateTourist}), so ownership stays consistent
+ * with Keycloak's {@code sub} claim.
+ */
 @Service
 @RequiredArgsConstructor
 @Transactional
@@ -33,6 +43,10 @@ public class BookingService {
     private final UserService userService;
     private final BookingMapper bookingMapper;
 
+    /**
+     * Creates a PENDING booking for the tourist behind this JWT.
+     * Totals are computed server-side from active offerings.
+     */
     public BookingResponse create(BookingRequest request, Jwt jwt) {
         Tourist tourist = userService.resolveOrCreateTourist(jwt);
 
@@ -52,6 +66,7 @@ public class BookingService {
             if (!offering.isActive()) {
                 throw new BusinessRuleException("Offering is not active: " + offering.getId());
             }
+            // Server-side price — ignore any client-supplied amount.
             BigDecimal unitPrice = offering.getBasePrice();
             BigDecimal subtotal = unitPrice.multiply(BigDecimal.valueOf(itemRequest.quantity()));
             BookingItem item = BookingItem.builder()
@@ -75,6 +90,7 @@ public class BookingService {
         return bookingMapper.toResponse(requireBooking(id));
     }
 
+    /** Returns bookings for the tourist linked to this JWT subject. */
     @Transactional(readOnly = true)
     public List<BookingResponse> findMine(Jwt jwt) {
         Tourist tourist = userService.resolveOrCreateTourist(jwt);
@@ -83,6 +99,10 @@ public class BookingService {
                 .toList();
     }
 
+    /**
+     * Cancels a booking when the state allows it.
+     * Ownership was already verified by the controller's {@code @PreAuthorize}.
+     */
     public BookingResponse cancel(UUID id) {
         Booking booking = requireBooking(id);
         if (booking.getStatus() == BookingStatus.CANCELLED) {

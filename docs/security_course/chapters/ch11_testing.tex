@@ -188,6 +188,36 @@ void roleHierarchyGrantsAdminImpliedHumanRolesAndIsolatesAiAgent() {
 \end{lstlisting}
 \end{frame}
 
+\begin{frame}[fragile]{MockMvc jwt() -- What the Test Fakes}
+\begin{lstlisting}[style=JavaTeach,title={ApiSecurityIntegrationTests -- idea}]
+// We do NOT call real Keycloak in unit/integration tests.
+// jwt() installs a fake Authentication into SecurityContext.
+mockMvc.perform(get("/api/v1/destinations")
+    .with(jwt()
+        .jwt(j -> j.subject("tourist-sub"))
+        .authorities(new SimpleGrantedAuthority("ROLE_TOURIST"))))
+    .andExpect(status().isOk());
+\end{lstlisting}
+  \begin{KeyConcept}{Still valuable}
+    Tests prove URL + method + ownership rules --- not JWKS networking.
+  \end{KeyConcept}
+\end{frame}
+
+\begin{frame}{Expected Status Matrix}
+  \small
+  \begin{tabular}{@{}llll@{}}
+    \toprule
+    \textbf{Call} & \textbf{Caller} & \textbf{Expect} & \textbf{Why} \\
+    \midrule
+    GET destinations & anonymous & 401 & AuthN required \\
+    GET destinations & TOURIST & 200 & Role allowed \\
+    POST bookings & TOURISM\_AGENT & 403 & Agent isolated \\
+    PUT hotel (owned) & HOTEL\_MANAGER & 200 & Ownership OK \\
+    PUT hotel (other) & HOTEL\_MANAGER & 403 & BOLA blocked \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
 \begin{frame}{Security Test Strategy Summary}
   \begin{columns}
     \begin{column}{0.52\textwidth}
@@ -218,4 +248,13 @@ void roleHierarchyGrantsAdminImpliedHumanRolesAndIsolatesAiAgent() {
     \texttt{SecurityConfigurationTests} -- unit tests for
     hierarchy and ownership logic
   \end{Remember}
+\end{frame}
+
+\begin{frame}{\ChapterExercisesTitle}
+  \begin{enumerate}
+    \item \textbf{Comprehension:} What does MockMvc \texttt{jwt()} replace?
+    \item \textbf{Code reading:} Which test proves BOLA on hotels?
+    \item \textbf{Practical:} Add anonymous 401 for \texttt{GET /api/v1/hotels}.
+    \item \textbf{Challenge:} Assert ADMIN can update any hotel without ownership.
+  \end{enumerate}
 \end{frame}

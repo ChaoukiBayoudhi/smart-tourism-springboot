@@ -63,6 +63,50 @@
   \end{columns}
 \end{frame}
 
+\begin{frame}{Running Scenario -- Personas}
+  \small
+  \begin{tabular}{@{}llp{0.42\textwidth}@{}}
+    \toprule
+    \textbf{Persona} & \textbf{Role} & \textbf{Typical actions} \\
+    \midrule
+    Alice & \texttt{TOURIST}
+      & Search destinations, create/cancel \textbf{her} bookings \\
+    Karim & \texttt{HOTEL\_MANAGER}
+      & Manage \textbf{his} hotels only \\
+    Sara & \texttt{TOURISM\_OPERATOR}
+      & Maintain destination catalogue \\
+    Admin & \texttt{ADMIN}
+      & Approve operators, override when needed \\
+    Agent & \texttt{TOURISM\_AGENT}
+      & Read catalogue; \alert{never} book for humans \\
+    \bottomrule
+  \end{tabular}
+  \vspace{6pt}
+  \begin{PracticalExample}{We reuse these names}
+    Later chapters replay Alice/Karim attacks and allowed flows.
+  \end{PracticalExample}
+\end{frame}
+
+\begin{frame}{Approach B vs Classic Auth}
+  \small
+  \begin{tabular}{@{}p{0.30\textwidth}p{0.30\textwidth}p{0.30\textwidth}@{}}
+    \toprule
+    & \textbf{Classic local JWT}
+      & \textbf{Lab Approach B} \\
+    \midrule
+    Token issuer
+      & Spring Boot app
+      & Keycloak 26 \\
+    Password store
+      & App DB + BCrypt
+      & Keycloak \\
+    Lab status
+      & \alert{Forbidden as main auth}
+      & \textbf{Required} \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
 \begin{frame}{OWASP API Security Top 10 Relevance}
   \begin{columns}
     \begin{column}{0.48\textwidth}
@@ -178,15 +222,16 @@
       \begin{enumerate}
         \item \textbf{Introduction} \checkmark
         \item Spring Security Architecture
+        \item Classic Auth Contrast (not Lab)
         \item JWT \& OAuth2
         \item Keycloak Integration
         \item SecurityConfig Deep Dive
-        \item Method-Level Security
       \end{enumerate}
     \end{column}
     \begin{column}{0.48\textwidth}
       \begin{enumerate}
         \setcounter{enumi}{6}
+        \item Method-Level Security
         \item Ownership Guard \& BOLA
         \item CORS \& CSRF
         \item Exception Handling
@@ -195,11 +240,20 @@
       \end{enumerate}
     \end{column}
   \end{columns}
-  \vspace{8pt}
+  \vspace{6pt}
   \begin{LetsPractice}{Student Lab}
     After the course, the \textbf{Student Lab} has 3 mandatory
     labs and 2 advanced labs. All labs connect to a real
     Keycloak instance -- local token minting is
     \alert{forbidden}.
   \end{LetsPractice}
+\end{frame}
+
+\begin{frame}{\ChapterExercisesTitle}
+  \begin{enumerate}
+    \item \textbf{Comprehension:} What is Approach B in one sentence?
+    \item \textbf{Code reading:} Which entity field links users to Keycloak?
+    \item \textbf{Practical:} List Alice’s allowed vs forbidden actions.
+    \item \textbf{Challenge:} Why can an agent read destinations but not book?
+  \end{enumerate}
 \end{frame}

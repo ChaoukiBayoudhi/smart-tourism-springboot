@@ -18,6 +18,14 @@ import tn.sesame.smartTourism.mapper.AccommodationMapper;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * Business logic for hotels / accommodations.
+ *
+ * <p>Authorization (roles + ownership) is enforced in the controller before
+ * these methods run. This service focuses on persistence and mapping.
+ * On create, we stamp {@code managerSub} from the JWT subject so later BOLA
+ * checks know who owns the hotel.
+ */
 @Service
 @RequiredArgsConstructor
 @Transactional
@@ -40,12 +48,20 @@ public class AccommodationService {
         return accommodationMapper.toResponse(requireAccommodation(id));
     }
 
+    /**
+     * Creates a hotel and records {@code jwt.getSubject()} as {@code managerSub}.
+     * That value is what {@code OwnershipGuardService} compares on updates.
+     */
     public AccommodationResponse create(AccommodationRequest request, Jwt jwt) {
         Accommodation entity = accommodationMapper.toEntity(request, jwt.getSubject());
         applyRelations(entity, request);
         return accommodationMapper.toResponse(accommodationRepository.save(entity));
     }
 
+    /**
+     * Updates hotel fields. Caller identity was already checked by
+     * {@code @PreAuthorize} + ownership guard on the controller.
+     */
     public AccommodationResponse update(UUID id, AccommodationRequest request) {
         Accommodation entity = requireAccommodation(id);
         accommodationMapper.updateEntity(entity, request);
@@ -53,6 +69,7 @@ public class AccommodationService {
         return accommodationMapper.toResponse(entity);
     }
 
+    /** Attaches optional destination / provider links when ids are provided. */
     private void applyRelations(Accommodation entity, AccommodationRequest request) {
         if (request.destinationId() != null) {
             Destination destination = destinationRepository.findById(request.destinationId())

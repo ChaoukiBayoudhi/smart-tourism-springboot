@@ -1,5 +1,5 @@
 %% ============================================================
-%% Chapter 4: Keycloak Integration
+%% Chapter 4: Keycloak Integration (progressive teaching)
 %% ============================================================
 \section{Keycloak Integration}
 
@@ -19,7 +19,7 @@
       \begin{block}{Realm: smart-tourism}
         \scriptsize
         \texttt{Client ID: smart-tourism-api}\\
-        \texttt{Client Roles: (none needed)}\\
+        \texttt{Client Roles: (optional)}\\
         \texttt{Realm Roles:}\\
         \quad \texttt{ADMIN}\\
         \quad \texttt{HOTEL\_MANAGER}\\
@@ -31,179 +31,279 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Resource Server Configuration (YAML)}
-\begin{lstlisting}[style=YamlStyle,title={application.yml}]
-spring:
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          jwk-set-uri: >
-            http://localhost:8080/realms/smart-tourism
-            /protocol/openid-connect/certs
+\begin{frame}[fragile]{Resource Server Configuration}
+\begin{lstlisting}[style=PropertiesStyle,title={application.properties (excerpt -- live project)}]
+# Public JWKS endpoint -- Keycloak's signing keys
+spring.security.oauth2.resourceserver.jwt.jwk-set-uri=\
+  http://localhost:8080/realms/smart-tourism/protocol/openid-connect/certs
 
-app:
-  security:
-    expected-issuer: >
-      http://localhost:8080/realms/smart-tourism
-    expected-audience: smart-tourism-api
-    cors:
-      allowed-origins: http://localhost:3000
+# Must match the token iss claim exactly
+app.security.expected-issuer=\
+  http://localhost:8080/realms/smart-tourism
+
+# Must appear in the token aud claim
+app.security.expected-audience=smart-tourism-api
 \end{lstlisting}
-  \begin{Important}{No client-secret}
-    Resource Servers do \textbf{not} need a client secret.
-    They only need the JWKS URI to fetch public keys.
+  \begin{Important}{No client-secret on the Resource Server}
+    Resource Servers verify signatures with \textbf{public} JWKS keys.
+    They do not need the Keycloak client secret.
   \end{Important}
 \end{frame}
 
-\begin{frame}[fragile]{NimbusJwtDecoder Setup}
-\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java (excerpt)}]
-@Value("${spring.security.oauth2.resourceserver.jwt.jwk-set-uri}")
-private String jwkSetUri;
+%% ---- Progressive teaching: converter ----
 
-@Value("${app.security.expected-issuer}")
-private String expectedIssuer;
+\begin{frame}{A -- The Problem: Missing Keycloak Roles}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      Spring's default JWT converter understands
+      \textbf{OAuth2 scopes} (often as \texttt{SCOPE\_...}).\\[6pt]
+      Keycloak stores application roles under nested JSON:
+      \texttt{realm\_access.roles}.\\[6pt]
+      Without a custom converter,
+      \texttt{hasRole('TOURIST')} never matches ---
+      even with a valid token.
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{SecurityWarning}{Silent failure}
+        The request is authenticated (valid JWT)
+        but \textbf{authorization fails} because
+        authorities are empty of \texttt{ROLE\_*} entries.
+      \end{SecurityWarning}
+    \end{column}
+  \end{columns}
+\end{frame}
 
-@Value("${app.security.expected-audience}")
-private String expectedAudience;
-
-@Bean
-public JwtDecoder jwtDecoder() {
-    NimbusJwtDecoder decoder =
-        NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
-    // ... validators added next slide
-    return decoder;
+\begin{frame}[fragile]{B -- The Concept: Convert JWT $\to$ Authentication}
+\begin{lstlisting}[style=JsonStyle,title={Keycloak access token excerpt}]
+{
+  "sub": "d4e5f6a7-aaaa-bbbb-cccc-1234567890ab",
+  "preferred_username": "alice",
+  "realm_access": {
+    "roles": ["TOURIST", "offline_access"]
+  },
+  "scope": "openid profile email"
 }
 \end{lstlisting}
-\end{frame}
-
-\begin{frame}[fragile]{Issuer + Audience Validators}
-\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.java -- jwtDecoder() continued}]
-OAuth2TokenValidator<Jwt> issuerValidator =
-    JwtValidators.createDefaultWithIssuer(expectedIssuer);
-
-OAuth2TokenValidator<Jwt> audienceValidator =
-    new JwtClaimValidator<List<String>>(
-        JwtClaimNames.AUD,
-        aud -> aud != null && aud.contains(expectedAudience)
-    );
-
-decoder.setJwtValidator(
-    new DelegatingOAuth2TokenValidator<>(
-        issuerValidator, audienceValidator
-    )
-);
-\end{lstlisting}
   \vspace{2pt}
-  \begin{KeyConcept}{Audience Validation}
-    Without audience validation, any token from the same
-    Keycloak realm could access \textit{any} service.
-  \end{KeyConcept}
+  \textbf{Goal:} turn that into Spring authorities
+  \texttt{ROLE\_TOURIST} (+ scopes), principal name \texttt{alice}.
 \end{frame}
 
-\begin{frame}[fragile]{KeycloakJwtAuthenticationConverter -- Overview}
-\begin{lstlisting}[style=JavaStyle,title={KeycloakJwtAuthenticationConverter.java}]
-@Component
+\begin{frame}[fragile]{C -- Class Structure}
+\begin{lstlisting}[style=JavaTeach,title={KeycloakJwtAuthenticationConverter.java (structure)}]
+@Component  // Spring bean -- injected into SecurityConfig
 public class KeycloakJwtAuthenticationConverter
         implements Converter<Jwt, AbstractAuthenticationToken> {
 
+    // Keeps standard scope -> SCOPE_... authorities
     private final JwtGrantedAuthoritiesConverter scopeConverter =
-        new JwtGrantedAuthoritiesConverter();
+            new JwtGrantedAuthoritiesConverter();
 
     @Override
-    public AbstractAuthenticationToken convert(Jwt jwt) {
-        Collection<GrantedAuthority> scopeAuthorities =
-            Optional.ofNullable(scopeConverter.convert(jwt))
-                    .orElseGet(Set::of);
-        Collection<GrantedAuthority> authorities =
-            Stream.concat(scopeAuthorities.stream(),
-                          extractKeycloakRoles(jwt).stream())
-                  .collect(Collectors.toSet());
-        String name = Optional
-            .ofNullable(jwt.getClaimAsString("preferred_username"))
-            .orElse(jwt.getSubject());
-        return new JwtAuthenticationToken(jwt, authorities, name);
+    public AbstractAuthenticationToken convert(Jwt jwt) { /* next */ }
+
+    private Set<GrantedAuthority> extractKeycloakRoles(Jwt jwt) {
+        /* next slides */
     }
 }
 \end{lstlisting}
 \end{frame}
 
-\begin{frame}[fragile]{Role Extraction from realm\_access}
-\begin{lstlisting}[style=JavaStyle,title={KeycloakJwtAuthenticationConverter.java (continued)}]
+\begin{frame}[fragile]{D -- Implementation: convert()}
+\begin{lstlisting}[style=JavaTeach,title={convert() -- live project (commented)}]
+@Override
+public AbstractAuthenticationToken convert(Jwt jwt) {
+    // 1) Scopes from the token (openid, profile, ...)
+    Collection<GrantedAuthority> scopeAuthorities =
+        Optional.ofNullable(scopeConverter.convert(jwt))
+                .orElseGet(Set::of);
+
+    // 2) Merge scopes WITH Keycloak realm/client roles
+    Collection<GrantedAuthority> authorities = Stream.concat(
+            scopeAuthorities.stream(),
+            extractKeycloakRoles(jwt).stream()
+    ).collect(Collectors.toSet());
+
+    // 3) Human-readable name; fall back to stable subject
+    String principalName = Optional
+        .ofNullable(jwt.getClaimAsString("preferred_username"))
+        .orElse(jwt.getSubject());
+
+    // 4) Authentication object stored in SecurityContext
+    return new JwtAuthenticationToken(jwt, authorities, principalName);
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}{E -- Code Explanation: convert()}
+  \begin{itemize}
+    \item \texttt{scopeConverter} -- default Spring helper for OAuth2 scopes
+    \item \texttt{Stream.concat(...)} -- one authority set for the request
+    \item \texttt{preferred\_username} -- nicer \texttt{authentication.getName()}
+    \item \texttt{jwt.getSubject()} -- Keycloak user UUID (ownership checks)
+    \item Return type \texttt{JwtAuthenticationToken} -- principal stays the \texttt{Jwt}
+  \end{itemize}
+  \vspace{4pt}
+  \begin{KeyConcept}{Why merge?}
+    Controllers may need both scopes and roles.
+    Merging once avoids forgetting either source.
+  \end{KeyConcept}
+\end{frame}
+
+\begin{frame}[fragile]{D2 -- Implementation: extractKeycloakRoles()}
+\begin{lstlisting}[style=JavaTeach,title={extractKeycloakRoles() -- live project}]
 private Set<GrantedAuthority> extractKeycloakRoles(Jwt jwt) {
     Set<GrantedAuthority> authorities = new HashSet<>();
 
-    // Realm roles: realm_access.roles -> ROLE_TOURIST etc.
-    Map<String, Object> realmAccess =
-        jwt.getClaim("realm_access");
+    // Realm roles: realm_access.roles -> ROLE_TOURIST, ...
+    Map<String, Object> realmAccess = jwt.getClaim("realm_access");
     if (realmAccess != null
             && realmAccess.get("roles") instanceof Collection<?> roles) {
         roles.forEach(r ->
             authorities.add(new SimpleGrantedAuthority("ROLE_" + r)));
     }
+
+    // Optional client roles under resource_access.smart-tourism-api
+    Map<String, Object> resourceAccess = jwt.getClaim("resource_access");
+    if (resourceAccess != null
+            && resourceAccess.get("smart-tourism-api") instanceof Map<?, ?> clientMap) {
+        Object clientRoles = clientMap.get("roles");
+        if (clientRoles instanceof Collection<?> roles) {
+            roles.forEach(r ->
+                authorities.add(new SimpleGrantedAuthority("ROLE_CLIENT_" + r)));
+        }
+    }
     return authorities;
 }
 \end{lstlisting}
-  \begin{PracticalExample}{TOURIST role mapping}
-    Keycloak claim: \texttt{realm\_access.roles: ["TOURIST"]}\\
-    Spring authority: \texttt{ROLE\_TOURIST}\\
-    Used in: \texttt{hasRole("TOURIST")} $\checkmark$
-  \end{PracticalExample}
 \end{frame}
 
-\begin{frame}{Authentication Flow -- TikZ Overview}
+\begin{frame}{E2 -- Why the ROLE\_ Prefix?}
+  \begin{columns}
+    \begin{column}{0.52\textwidth}
+      Spring's \texttt{hasRole('TOURIST')} looks for
+      authority \texttt{ROLE\_TOURIST}.\\[6pt]
+      Keycloak sends bare names: \texttt{"TOURIST"}.\\[6pt]
+      We add the prefix ourselves when creating
+      \texttt{SimpleGrantedAuthority}.
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{PracticalExample}{Mapping}
+        Claim: \texttt{["TOURIST"]}\\
+        Authority: \texttt{ROLE\_TOURIST}\\
+        SpEL: \texttt{hasRole('TOURIST')} $\checkmark$
+      \end{PracticalExample}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{F -- Execution Workflow}
   \centering
   \begin{tikzpicture}[
     box/.style={rectangle,draw=SesameBlue,fill=SesameLightBlue!12,
-                rounded corners=3pt,text width=2.4cm,align=center,
-                minimum height=0.7cm,font=\scriptsize},
+                rounded corners=3pt,text width=2.3cm,align=center,
+                minimum height=0.65cm,font=\scriptsize},
     ext/.style={ellipse,draw=SesameGreen!60!black,fill=SesameGreen!8,
-                text width=2.2cm,align=center,
-                minimum height=0.7cm,font=\scriptsize},
+                text width=2.0cm,align=center,
+                minimum height=0.65cm,font=\scriptsize},
     arr/.style={-Stealth,SesameBlue,thick},
     dasharr/.style={-Stealth,SesameGreen!70!black,dashed,thick}
   ]
     \node[box,fill=SesameNavy!15] (client) {Client\\Bearer Token};
-    \node[box,right=1.3cm of client] (filter) {BearerToken\\AuthFilter};
-    \node[box,right=1.3cm of filter] (decoder) {Nimbus\\JwtDecoder};
-    \node[ext,above=0.6cm of decoder] (jwks) {Keycloak\\JWKS};
-    \node[box,right=1.3cm of decoder] (conv) {Keycloak\\Converter};
-    \node[box,right=1.3cm of conv] (ctx) {Security\\Context};
+    \node[box,right=1.1cm of client] (filter) {BearerToken\\AuthFilter};
+    \node[box,right=1.1cm of filter] (decoder) {Nimbus\\JwtDecoder};
+    \node[ext,above=0.55cm of decoder] (jwks) {Keycloak\\JWKS};
+    \node[box,right=1.1cm of decoder] (conv) {Keycloak\\Converter};
+    \node[box,right=1.1cm of conv] (ctx) {Security\\Context};
 
     \draw[arr] (client) -- (filter);
     \draw[arr] (filter) -- node[below,font=\tiny]{parse} (decoder);
-    \draw[arr] (decoder) -- node[below,font=\tiny]{authorities} (conv);
+    \draw[arr] (decoder) -- node[below,font=\tiny]{roles} (conv);
     \draw[arr] (conv) -- (ctx);
-    \draw[dasharr] (decoder) -- node[right,font=\tiny,align=center,text width=1.5cm]{JWKS fetch (cached)} (jwks);
+    \draw[dasharr] (decoder) --
+      node[right,font=\tiny,align=center,text width=1.4cm]{JWKS\\(cached)} (jwks);
   \end{tikzpicture}
-  \vspace{6pt}
+  \vspace{4pt}
   \small
-  After this flow, every downstream filter and controller
-  can call \texttt{authentication.getPrincipal()} to get the
-  validated \texttt{Jwt} object.
+  After this flow, controllers may use
+  \texttt{@AuthenticationPrincipal Jwt jwt}
+  and \texttt{hasRole(...)}.
 \end{frame}
 
-\begin{frame}{Security Context After Authentication}
+\begin{frame}[fragile]{G -- Smart Tourism Scenario}
+  Alice (tourist) calls \texttt{GET /api/v1/destinations?region=Tunisia}.
+\begin{lstlisting}[style=HttpStyle,title={HTTP}]
+GET /api/v1/destinations?region=Tunisia HTTP/1.1
+Host: localhost:8081
+Authorization: Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...
+\end{lstlisting}
+  \begin{enumerate}
+    \item Decoder verifies signature + \texttt{iss}/\texttt{aud}/\texttt{exp}
+    \item Converter adds \texttt{ROLE\_TOURIST}
+    \item URL rule allows tourist read access
+    \item Controller returns destination list
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{H -- Expected SecurityContext}
   \begin{columns}
     \begin{column}{0.52\textwidth}
-      What is in the \texttt{SecurityContext} after a valid token:
+      After a valid Alice token:
       \begin{itemize}
-        \item \texttt{authentication.getPrincipal()} $\to$ \texttt{Jwt}
-        \item \texttt{jwt.getSubject()} $\to$ Keycloak user UUID
-        \item \texttt{authentication.getAuthorities()} $\to$
-              \texttt{[ROLE\_TOURIST, SCOPE\_profile]}
-        \item \texttt{authentication.getName()} $\to$
-              \texttt{preferred\_username}
+        \item \texttt{getPrincipal()} $\to$ \texttt{Jwt}
+        \item \texttt{jwt.getSubject()} $\to$ Keycloak UUID
+        \item \texttt{getAuthorities()} $\to$
+              \texttt{ROLE\_TOURIST}, scopes\ldots
+        \item \texttt{getName()} $\to$ \texttt{alice}
       \end{itemize}
     \end{column}
     \begin{column}{0.44\textwidth}
       \begin{Remember}{Subject vs Username}
-        \texttt{jwt.getSubject()} returns the
-        \textbf{UUID} from Keycloak (stored in
-        \texttt{User.keycloakSub}).\\[4pt]
-        \texttt{authentication.getName()} returns
-        \texttt{preferred\_username} (human readable).
+        Ownership uses \textbf{subject} (\texttt{keycloakSub}).\\
+        Display / logs may use \textbf{preferred\_username}.
       \end{Remember}
     \end{column}
   \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{NimbusJwtDecoder + Validators (live)}
+\begin{lstlisting}[style=JavaStyle,title={SecurityConfig.jwtDecoder() -- excerpt}]
+@Bean
+public JwtDecoder jwtDecoder() {
+    NimbusJwtDecoder decoder =
+        NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
+
+    // Signature + exp + issuer
+    OAuth2TokenValidator<Jwt> issuerValidator =
+        JwtValidators.createDefaultWithIssuer(expectedIssuer);
+
+    // Audience must include our API client id
+    OAuth2TokenValidator<Jwt> audienceValidator =
+        new JwtClaimValidator<List<String>>(
+            JwtClaimNames.AUD,
+            aud -> aud != null && aud.contains(expectedAudience));
+
+    decoder.setJwtValidator(
+        new DelegatingOAuth2TokenValidator<>(
+            issuerValidator, audienceValidator));
+    return decoder;
+}
+\end{lstlisting}
+  \begin{KeyConcept}{Audience}
+    Without \texttt{aud} checks, another client’s realm token
+    could call our API.
+  \end{KeyConcept}
+\end{frame}
+
+\begin{frame}{\ChapterExercisesTitle}
+  \begin{enumerate}
+    \item \textbf{Comprehension:} Why does Spring need
+          \texttt{ROLE\_} prefixes for Keycloak roles?
+    \item \textbf{Code reading:} In \texttt{convert()}, what happens if
+          \texttt{preferred\_username} is missing?
+    \item \textbf{Practical:} Draw the path from Bearer header to
+          \texttt{SecurityContext} for a hotel manager token.
+    \item \textbf{Challenge:} A token has only client roles under
+          \texttt{resource\_access}. Which authorities appear?
+  \end{enumerate}
 \end{frame}

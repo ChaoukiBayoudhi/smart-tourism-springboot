@@ -175,6 +175,24 @@ app:
   \end{columns}
 \end{frame}
 
+\begin{frame}[fragile]{CorsConfig (live excerpt)}
+\begin{lstlisting}[style=JavaStyle,title={CorsConfig.java}]
+@Bean
+public CorsConfigurationSource corsConfigurationSource() {
+    CorsConfiguration configuration = new CorsConfiguration();
+    // Exact origins from app.security.cors.allowed-origins
+    configuration.setAllowedOrigins(origins);
+    configuration.setAllowedMethods(
+        List.of("GET","POST","PUT","PATCH","DELETE","OPTIONS"));
+    configuration.setAllowedHeaders(
+        List.of("Authorization","Content-Type",
+                "X-Requested-With","X-Correlation-ID"));
+    configuration.setAllowCredentials(true);
+    // ...
+}
+\end{lstlisting}
+\end{frame}
+
 \begin{frame}{CORS \& CSRF Summary}
   \begin{columns}
     \begin{column}{0.52\textwidth}
@@ -182,7 +200,7 @@ app:
       \begin{itemize}
         \item Required for browser-based frontends
         \item Configured via \texttt{CorsConfig} bean
-        \item Origins externalized in \texttt{application.yml}
+        \item Origins externalized in properties
         \item \texttt{CorsFilter} runs before authentication
         \item Never use \texttt{*} with credentials
       \end{itemize}
@@ -197,4 +215,13 @@ app:
       \end{itemize}
     \end{column}
   \end{columns}
+\end{frame}
+
+\begin{frame}{\ChapterExercisesTitle}
+  \begin{enumerate}
+    \item \textbf{Comprehension:} When is disabling CSRF acceptable?
+    \item \textbf{Code reading:} Which header carries the JWT for CORS?
+    \item \textbf{Practical:} Add \texttt{http://localhost:5173} to allowed origins.
+    \item \textbf{Challenge:} Why is \texttt{allowedOrigins("*")} + credentials unsafe?
+  \end{enumerate}
 \end{frame}

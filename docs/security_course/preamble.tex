@@ -19,8 +19,11 @@
 \definecolor{SesamePurple}{RGB}{142,68,173}
 \definecolor{SesameGray}{RGB}{127,140,141}
 \definecolor{CodeBG}{RGB}{248,248,248}
+\definecolor{CodeComment}{RGB}{0,110,70}
 \definecolor{ForbiddenRed}{RGB}{160,0,0}
 \definecolor{WarnYellow}{RGB}{255,193,7}
+\definecolor{AntiBG}{RGB}{255,236,236}
+\definecolor{LineHL}{RGB}{255,249,196}
 
 %% ── Beamer Theme ─────────────────────────────────────────────
 \usetheme{Madrid}
@@ -83,6 +86,7 @@
 \usepackage{microtype}
 \usepackage{multirow}
 \usepackage{array}
+\usepackage{tabularx}
 
 %% ── TikZ ─────────────────────────────────────────────────────
 \usepackage{tikz}
@@ -98,14 +102,14 @@
   decorations.markings
 }
 
-%% ── Listings (Java / YAML / JSON) ────────────────────────────
+%% ── Listings ─────────────────────────────────────────────────
 \usepackage{listings}
 
 \lstdefinestyle{JavaStyle}{%
   language=Java,
-  basicstyle=\ttfamily\scriptsize,
+  basicstyle=\ttfamily\footnotesize,
   keywordstyle=\color{SesameBlue}\bfseries,
-  commentstyle=\color{SesameGray}\itshape,
+  commentstyle=\color{CodeComment}\itshape,
   stringstyle=\color{SesameGreen!70!black},
   numberstyle=\tiny\color{SesameGray},
   numbers=left,
@@ -118,26 +122,47 @@
   tabsize=2,
   showstringspaces=false,
   captionpos=b,
-  xleftmargin=12pt,
+  xleftmargin=14pt,
   xrightmargin=4pt,
+  columns=fullflexible,
+  keepspaces=true,
   morekeywords={UUID,List,Map,Set,Collection,Optional,
-                PreAuthorize,PostAuthorize,
-                GetMapping,PostMapping,PutMapping,DeleteMapping,
+                PreAuthorize,PostAuthorize,Secured,
+                GetMapping,PostMapping,PutMapping,DeleteMapping,PatchMapping,
                 RequestMapping,RestController,RequiredArgsConstructor,
                 Service,Component,Configuration,Bean,Value,
                 EnableWebSecurity,EnableMethodSecurity,
-                AuthenticationPrincipal,PathVariable,RequestBody,
+                AuthenticationPrincipal,PathVariable,RequestBody,Valid,
                 ResponseEntity,HttpStatus,HttpMethod,
                 Transactional,Test,SpringBootTest,
                 AutoConfigureMockMvc,BeforeEach,MockMvc,Autowired,
-                JwtDecoder,NimbusJwtDecoder,Jwt,
-                SecurityFilterChain,HttpSecurity,SessionCreationPolicy}%
+                JwtDecoder,NimbusJwtDecoder,Jwt,JwtAuthenticationToken,
+                SecurityFilterChain,HttpSecurity,SessionCreationPolicy,
+                RoleHierarchy,RoleHierarchyImpl,
+                OncePerRequestFilter,GrantedAuthority,SimpleGrantedAuthority,
+                Converter,AbstractAuthenticationToken,
+                UserDetails,UserDetailsService,PasswordEncoder,BCryptPasswordEncoder,
+                AuthenticationManager,AuthenticationProvider}%
+}
+
+% Slightly larger for classroom projection of short snippets
+\lstdefinestyle{JavaTeach}{%
+  style=JavaStyle,
+  basicstyle=\ttfamily\small,
+  numberstyle=\scriptsize\color{SesameGray},
+  xleftmargin=16pt
+}
+
+\lstdefinestyle{JavaAnti}{%
+  style=JavaStyle,
+  backgroundcolor=\color{AntiBG},
+  rulecolor=\color{ForbiddenRed}
 }
 
 \lstdefinestyle{YamlStyle}{%
   language=,
-  basicstyle=\ttfamily\scriptsize,
-  commentstyle=\color{SesameGray}\itshape,
+  basicstyle=\ttfamily\footnotesize,
+  commentstyle=\color{CodeComment}\itshape,
   stringstyle=\color{SesameGreen!70!black},
   morestring=[b]",
   morestring=[b]',
@@ -148,35 +173,85 @@
   breaklines=true,
   tabsize=2,
   showstringspaces=false,
-  xleftmargin=12pt
+  xleftmargin=12pt,
+  columns=fullflexible
 }
 
 \lstdefinestyle{JsonStyle}{%
   language=,
-  basicstyle=\ttfamily\scriptsize,
+  basicstyle=\ttfamily\footnotesize,
   stringstyle=\color{SesameGreen!70!black},
+  commentstyle=\color{CodeComment}\itshape,
   morestring=[b]",
+  morecomment=[l]{//},
   backgroundcolor=\color{CodeBG},
   frame=single,
   rulecolor=\color{SesameBlue!40},
   breaklines=true,
   tabsize=2,
   showstringspaces=false,
-  xleftmargin=12pt
+  xleftmargin=12pt,
+  columns=fullflexible
+}
+
+\lstdefinestyle{PropertiesStyle}{%
+  language=,
+  basicstyle=\ttfamily\footnotesize,
+  commentstyle=\color{CodeComment}\itshape,
+  morecomment=[l]{\#},
+  morecomment=[l]{!},
+  backgroundcolor=\color{CodeBG},
+  frame=single,
+  rulecolor=\color{SesameBlue!40},
+  breaklines=true,
+  showstringspaces=false,
+  xleftmargin=12pt,
+  columns=fullflexible
+}
+
+\lstdefinestyle{BashStyle}{%
+  language=bash,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{SesameBlue}\bfseries,
+  commentstyle=\color{CodeComment}\itshape,
+  stringstyle=\color{SesameGreen!70!black},
+  backgroundcolor=\color{CodeBG},
+  frame=single,
+  rulecolor=\color{SesameBlue!40},
+  breaklines=true,
+  showstringspaces=false,
+  xleftmargin=12pt,
+  columns=fullflexible
+}
+
+\lstdefinestyle{HttpStyle}{%
+  language=,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{SesameBlue}\bfseries,
+  commentstyle=\color{CodeComment}\itshape,
+  morecomment=[l]{\#},
+  backgroundcolor=\color{CodeBG},
+  frame=single,
+  rulecolor=\color{SesameBlue!40},
+  breaklines=true,
+  showstringspaces=false,
+  xleftmargin=12pt,
+  columns=fullflexible
 }
 
 \lstset{style=JavaStyle}
 
 %% ── tcolorbox ────────────────────────────────────────────────
 \usepackage{tcolorbox}
-\tcbuselibrary{skins}
+\tcbuselibrary{skins,breakable}
 
 %% Key Concept box (navy)
 \newtcolorbox{KeyConcept}[1]{%
   colback=SesameNavy!5,
   colframe=SesameNavy!80,
   coltitle=white,
-  title={\small\bfseries Key Concept: #1},
+  fonttitle=\small\bfseries,
+  title={Key Concept: #1},
   boxrule=0.6pt,
   arc=2pt,
   top=2pt,bottom=2pt,left=4pt,right=4pt
@@ -187,7 +262,8 @@
   colback=SesameOrange!8,
   colframe=SesameOrange,
   coltitle=white,
-  title={\small\bfseries Important: #1},
+  fonttitle=\small\bfseries,
+  title={Important: #1},
   boxrule=0.6pt,
   arc=2pt,
   top=2pt,bottom=2pt,left=4pt,right=4pt
@@ -198,7 +274,8 @@
   colback=SesameGreen!6,
   colframe=SesameGreen!60!black,
   coltitle=white,
-  title={\small\bfseries Practical Example: #1},
+  fonttitle=\small\bfseries,
+  title={Practical Example: #1},
   boxrule=0.6pt,
   arc=2pt,
   top=2pt,bottom=2pt,left=4pt,right=4pt
@@ -209,7 +286,8 @@
   colback=SesameRed!6,
   colframe=SesameRed,
   coltitle=white,
-  title={\small\bfseries Common Mistake: #1},
+  fonttitle=\small\bfseries,
+  title={Common Mistake: #1},
   boxrule=0.6pt,
   arc=2pt,
   top=2pt,bottom=2pt,left=4pt,right=4pt
@@ -220,7 +298,8 @@
   colback=ForbiddenRed!8,
   colframe=ForbiddenRed,
   coltitle=white,
-  title={\small\bfseries [!] Security Warning: #1},
+  fonttitle=\small\bfseries,
+  title={[!] Security Warning: #1},
   boxrule=1pt,
   arc=2pt,
   top=2pt,bottom=2pt,left=4pt,right=4pt
@@ -231,7 +310,8 @@
   colback=SesamePurple!6,
   colframe=SesamePurple!70,
   coltitle=white,
-  title={\small\bfseries Remember: #1},
+  fonttitle=\small\bfseries,
+  title={Remember: #1},
   boxrule=0.6pt,
   arc=2pt,
   top=2pt,bottom=2pt,left=4pt,right=4pt
@@ -242,8 +322,24 @@
   colback=SesameLightBlue!10,
   colframe=SesameLightBlue!60!black,
   coltitle=white,
-  title={\small\bfseries Let's Practice: #1},
+  fonttitle=\small\bfseries,
+  title={Let's Practice: #1},
   boxrule=0.6pt,
   arc=2pt,
   top=2pt,bottom=2pt,left=4pt,right=4pt
 }
+
+%% Anti-example banner (use above JavaAnti listings)
+\newtcolorbox{AntiExample}[1]{%
+  colback=ForbiddenRed!6,
+  colframe=ForbiddenRed,
+  coltitle=white,
+  fonttitle=\small\bfseries,
+  title={Anti-Example (do NOT copy): #1},
+  boxrule=1pt,
+  arc=2pt,
+  top=2pt,bottom=2pt,left=4pt,right=4pt
+}
+
+%% Chapter exercise frame helper note (text only; listings stay outside)
+\newcommand{\ChapterExercisesTitle}{Chapter Check -- Exercises}

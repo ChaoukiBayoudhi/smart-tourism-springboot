@@ -1,7 +1,9 @@
-# Smart Tourism Security Course — LaTeX Sources
+# Smart Tourism Security Course — LaTeX Beamer Sources
 
 **SESAME Institute | Academic Year 2026–2027**  
 Package: `tn.sesame.smartTourism` | Spring Boot 4.1.2 | Keycloak 26 | Java 25
+
+Pedagogical focus: **progressive, code-commented teaching** of the live **OAuth2 Resource Server** implementation (Lab **Approach B**). Homemade JWT minting is forbidden.
 
 ---
 
@@ -9,18 +11,21 @@ Package: `tn.sesame.smartTourism` | Spring Boot 4.1.2 | Keycloak 26 | Java 25
 
 ```
 docs/security_course/
-├── preamble.tex          # Shared preamble (theme, colors, packages, custom boxes)
-├── main.tex              # Main presentation (11 chapters)
-├── student_lab.tex       # Student lab (3 mandatory + 2 advanced)
-├── references.bib        # BibTeX bibliography
-├── README.md             # This file
-├── VALIDATION_REPORT.md  # Compilation report
+├── preamble.tex                 # Theme, boxes, listing styles (JavaTeach, Anti, …)
+├── main.tex                     # Course driver
+├── student_lab.tex              # Student lab deck
+├── references.bib
+├── README.md
+├── VALIDATION_REPORT.md         # Prior compile report
+├── ENHANCEMENT_REPORT.md        # Enrichment summary (after rebuild)
+├── INSTRUCTOR_SOLUTIONS.md      # Exercise answers (instructors only)
 ├── chapters/
 │   ├── ch01_introduction.tex
 │   ├── ch02_architecture.tex
+│   ├── ch02b_classic_auth_contrast.tex   # Contrast only — not Lab path
 │   ├── ch03_jwt_oauth2.tex
-│   ├── ch04_keycloak.tex
-│   ├── ch05_security_config.tex
+│   ├── ch04_keycloak.tex                 # Progressive converter teaching
+│   ├── ch05_security_config.tex          # Progressive SecurityFilterChain
 │   ├── ch06_method_security.tex
 │   ├── ch07_ownership_guard.tex
 │   ├── ch08_cors_csrf.tex
@@ -34,134 +39,46 @@ docs/security_course/
 
 ---
 
-## Prerequisites
+## Teaching Notes
 
-- **TeX Live 2024+** (or MacTeX 2024+) with the following packages:
-  - `beamer`, `tcolorbox`, `listings`, `tikz`, `xcolor`, `booktabs`
-  - `lmodern`, `microtype`, `hyperref`, `url`, `multirow`
-  - All included in a standard full TeX Live installation
-- **latexmk** (included with TeX Live)
-
-Verify: `latexmk --version` and `kpsewhich beamer.cls`
+- Primary path: JWKS → `NimbusJwtDecoder` (iss/aud) → `KeycloakJwtAuthenticationConverter` → URL rules → `@PreAuthorize` → `OwnershipGuardService`.
+- Chapter **2b** shows classic `UserDetailsService` / BCrypt / local JWT only as **contrast**; clearly labeled non-Lab.
+- Each major chapter ends with comprehension / code-reading / practical / challenge questions.
+- Solutions: `INSTRUCTOR_SOLUTIONS.md`.
 
 ---
 
-## Compile Instructions
+## Prerequisites
 
-### Quick compile (both PDFs)
+TeX Live / MacTeX with `beamer`, `tcolorbox`, `listings`, `tikz`, `booktabs`, `tabularx`, `latexmk`.
+
+```bash
+latexmk --version
+kpsewhich beamer.cls
+```
+
+---
+
+## Compile
 
 ```bash
 cd docs/security_course
-
-# Main course presentation
 latexmk -pdf -interaction=nonstopmode main.tex
-
-# Student lab
 latexmk -pdf -interaction=nonstopmode student_lab.tex
-
-# Copy to output directory
 mkdir -p output
 cp -f main.pdf output/Spring_Boot_Security_Course.pdf
 cp -f student_lab.pdf output/Spring_Boot_Security_Student_Lab.pdf
 ```
 
-### Full clean + rebuild
+Clean rebuild:
 
 ```bash
-cd docs/security_course
-latexmk -pdf -interaction=nonstopmode -C main.tex
+latexmk -C main.tex
 latexmk -pdf -interaction=nonstopmode main.tex
-latexmk -pdf -interaction=nonstopmode -C student_lab.tex
-latexmk -pdf -interaction=nonstopmode student_lab.tex
 ```
 
-### Single-pass pdflatex (for debugging)
-
-```bash
-pdflatex -interaction=nonstopmode main.tex
-bibtex main
-pdflatex -interaction=nonstopmode main.tex
-pdflatex -interaction=nonstopmode main.tex
-```
-
-> **Note:** Three passes are needed for cross-references and bibliography.
-> `latexmk` handles this automatically.
-
 ---
 
-## Custom Box Environments
+## Accuracy
 
-Defined in `preamble.tex` for use in all chapter files:
-
-| Environment | Color | Usage |
-|---|---|---|
-| `\begin{KeyConcept}{title}` | Navy | Core conceptual definitions |
-| `\begin{Important}{title}` | Orange | Critical information |
-| `\begin{PracticalExample}{title}` | Green | Real-code examples |
-| `\begin{CommonMistake}{title}` | Red | Common anti-patterns |
-| `\begin{SecurityWarning}{title}` | Deep Red | Security vulnerabilities |
-| `\begin{Remember}{title}` | Purple | Key takeaways |
-| `\begin{LetsPractice}{title}` | Light Blue | Lab exercises |
-
----
-
-## Listings Styles
-
-Three predefined styles:
-
-- `style=JavaStyle` — Java with Spring Boot keywords highlighted
-- `style=YamlStyle` — YAML configuration files
-- `style=JsonStyle` — JSON (JWT payloads, API responses)
-
-Usage: `\begin{lstlisting}[style=JavaStyle,title={filename}]`
-
-> **Note:** Frames containing `lstlisting` must use `\begin{frame}[fragile]`
-
----
-
-## Chapter Contents
-
-| Chapter | Topic | Key Classes |
-|---|---|---|
-| 1 | Introduction & Overview | — |
-| 2 | Spring Security Architecture | Filter chain, SecurityContext |
-| 3 | JWT & OAuth2 | NimbusJwtDecoder, RFC 7519 |
-| 4 | Keycloak Integration | KeycloakJwtAuthenticationConverter |
-| 5 | SecurityConfig Deep Dive | SecurityConfig |
-| 6 | Method-Level Security | @PreAuthorize, controllers |
-| 7 | Ownership Guard & BOLA | OwnershipGuardService |
-| 8 | CORS & CSRF | CorsConfig |
-| 9 | Exception Handling | GlobalExceptionHandler, ProblemDetail |
-| 10 | Role Hierarchy | RoleHierarchyImpl |
-| 11 | Security Testing | ApiSecurityIntegrationTests, SecurityConfigurationTests |
-
----
-
-## Student Lab
-
-`student_lab.tex` is a standalone beamer document with:
-
-**Mandatory labs (all students):**
-1. Keycloak Resource Server setup (`application.yml` + `SecurityConfig`)
-2. JWT Role Extraction (`KeycloakJwtAuthenticationConverter`)
-3. Ownership Guard (`OwnershipGuardService` + `@PreAuthorize` SpEL)
-
-**Advanced labs (optional):**
-4. Custom JWT Claim Validation (`OAuth2TokenValidator<Jwt>`)
-5. AI Agent Isolation Pattern (role hierarchy tests)
-
-> **FORBIDDEN in all labs:** Creating JWTs inside the Spring Boot app.
-> Use Keycloak exclusively. Use `jwt()` MockMvc post-processor in tests.
-
----
-
-## Troubleshooting
-
-| Error | Solution |
-|---|---|
-| `! LaTeX Error: File 'beamer.cls' not found` | Install `texlive-latex-recommended` |
-| `! LaTeX Error: File 'tcolorbox.sty' not found` | Install `texlive-latex-extra` |
-| `! LaTeX Error: File 'tikz.sty' not found` | Install `texlive-pictures` |
-| Listings in frame causes error | Add `[fragile]` to `\begin{frame}` |
-| Bibliography not shown | Run `bibtex main` then compile twice |
-| Font warnings | Install `texlive-fonts-recommended` |
+Code excerpts must match live classes under `smartTourism/src/main/java/tn/sesame/smartTourism/security/` (and related web/config/exception/test sources). Do not invent Lab APIs.

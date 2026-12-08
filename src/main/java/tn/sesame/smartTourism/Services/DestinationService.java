@@ -13,6 +13,10 @@ import tn.sesame.smartTourism.mapper.DestinationMapper;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * Destination catalogue service (search / CRUD helpers).
+ * Access control lives on {@code DestinationController}; here we only query and map.
+ */
 @Service
 @RequiredArgsConstructor
 @Transactional

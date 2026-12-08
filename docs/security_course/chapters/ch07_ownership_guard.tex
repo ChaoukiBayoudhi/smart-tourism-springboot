@@ -160,6 +160,37 @@ public ResponseEntity<AccommodationResponse> update(
   of that specific hotel.
 \end{frame}
 
+\begin{frame}{Before / After: Role-Only vs Ownership}
+  \small
+  \begin{tabular}{@{}p{0.46\textwidth}p{0.46\textwidth}@{}}
+    \toprule
+    \textbf{Insecure (role only)} & \textbf{Secure (live project)} \\
+    \midrule
+    Any \texttt{HOTEL\_MANAGER} may
+    \texttt{PUT /hotels/\{anyId\}}
+      & Manager must also pass
+        \texttt{canModifyAccommodation} \\
+    Guessing UUIDs becomes powerful
+      & UUID guess still fails ownership \\
+    OWASP API1 remains open
+      & BOLA defended at method layer \\
+    \bottomrule
+  \end{tabular}
+  \vspace{6pt}
+  \begin{SecurityWarning}{Roles are not enough}
+    Same role $\neq$ same object rights.
+  \end{SecurityWarning}
+\end{frame}
+
+\begin{frame}{H -- Expected Result}
+  \begin{itemize}
+    \item Owner manager + matching \texttt{sub} $\to$ \textbf{200}
+    \item Other manager, valid role, wrong hotel $\to$ \textbf{403}
+    \item Anonymous $\to$ \textbf{401}
+    \item Covered by \texttt{ApiSecurityIntegrationTests}
+  \end{itemize}
+\end{frame}
+
 \begin{frame}{Ownership Guard Summary}
   \begin{columns}
     \begin{column}{0.55\textwidth}
@@ -186,4 +217,14 @@ public ResponseEntity<AccommodationResponse> update(
       \end{Remember}
     \end{column}
   \end{columns}
+\end{frame}
+
+\begin{frame}{\ChapterExercisesTitle}
+  \begin{enumerate}
+    \item \textbf{Comprehension:} Define BOLA in one sentence.
+    \item \textbf{Code reading:} Which field stores hotel ownership?
+    \item \textbf{Practical:} Trace Alice updating Bob's hotel UUID.
+    \item \textbf{Challenge:} Design ownership for reviews using
+          \texttt{ownsReview}.
+  \end{enumerate}
 \end{frame}

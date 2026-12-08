@@ -153,6 +153,24 @@ public ProblemDetail handleAccessDenied(
   \end{PracticalExample}
 \end{frame}
 
+\begin{frame}{401 vs 403 (Classroom Table)}
+  \small
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    \textbf{Situation} & \textbf{Status} & \textbf{Handler} \\
+    \midrule
+    Missing / bad JWT
+      & 401 & \texttt{HttpStatusEntryPoint} \\
+    Valid JWT, wrong role
+      & 403 & accessDeniedHandler / advice \\
+    Valid JWT, BOLA fail
+      & 403 & method security \\
+    Unknown id
+      & 404 & \texttt{ResourceNotFoundException} \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
 \begin{frame}{Exception Handling Summary}
   \begin{columns}
     \begin{column}{0.52\textwidth}
@@ -162,7 +180,7 @@ public ProblemDetail handleAccessDenied(
         \item \texttt{ProblemDetail} follows RFC 9457
         \item \texttt{AuthenticationException} $\to$ 401
         \item \texttt{AccessDeniedException} $\to$ 403
-        \item All errors use \texttt{application/problem+json}
+        \item Prefer generic messages for 500s (no leaks)
         \item Type URIs allow machine-readable error types
       \end{itemize}
     \end{column}
@@ -175,4 +193,14 @@ public ProblemDetail handleAccessDenied(
       \end{Remember}
     \end{column}
   \end{columns}
+\end{frame}
+
+\begin{frame}{\ChapterExercisesTitle}
+  \begin{enumerate}
+    \item \textbf{Comprehension:} Which RFC describes Problem Details?
+    \item \textbf{Code reading:} Why avoid returning \texttt{ex.getMessage()}
+          on generic 500?
+    \item \textbf{Practical:} Map a new domain exception to 422.
+    \item \textbf{Challenge:} When does filter-chain 403 bypass the advice?
+  \end{enumerate}
 \end{frame}

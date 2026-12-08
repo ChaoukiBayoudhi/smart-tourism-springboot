@@ -60,8 +60,12 @@ public class User {
     boolean active;
 
     /**
-     * Keycloak subject ({@code sub}) used for object-level ownership checks.
-     * Distinct from the local primary key so GeneratedValue UUIDs remain stable.
+     * Keycloak subject claim ({@code sub}) for this person.
+     *
+     * <p>We keep a separate local primary key ({@code id}) for database relations,
+     * and store Keycloak's stable user id here. Ownership checks and
+     * {@code /users/me} look up rows by this field, not by inventing path UUIDs.
+     * In Keycloak-backed mode, passwords live in Keycloak — not in {@code password}.
      */
     @Column(unique = true)
     String keycloakSub;

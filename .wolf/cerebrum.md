@@ -4,8 +4,11 @@
 - Author: Chaouki Bayoudhi; SESAME University teaching pack (2026–2027).
 - Keycloak Resource Server only — never mint/homemade JWT in the app; Approach B (JWKS / iss / aud).
 - Prefer docs + LaTeX teaching artefacts aligned with the live `smartTourism/` code.
+- Prefer deep, easy-to-understand human-English comments on security/API code (why + how, not noise).
+- Beamer course: progressive code teaching + Approach B lock; classic auth only as labeled contrast.
 - Do not create git commits unless explicitly asked.
 - Continue blocked/incomplete work without recap when user says "continue".
+- Prefer a single `main` branch after feature work is ready (merge + delete feature branches).
 
 ## Key Learnings
 - Stack: Spring Boot 4.1.2, Java 25 LTS, Keycloak 26, Maven modular monolith under `/api/v1`.

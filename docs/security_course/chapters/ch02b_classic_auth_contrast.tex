@@ -1,0 +1,135 @@
+%% ============================================================
+%% Chapter 2b: Classic Spring Security (contrast only)
+%% NOT used by Smart Tourism Lab 1 (Approach B)
+%% ============================================================
+\section{Classic Auth Contrast (Not Lab Approach)}
+
+\begin{frame}{Why This Chapter Exists}
+  \begin{columns}
+    \begin{column}{0.55\textwidth}
+      Many tutorials show a \textbf{local login API}:
+      \begin{itemize}
+        \item App stores passwords (BCrypt)
+        \item App implements \texttt{UserDetailsService}
+        \item App issues its own JWTs
+      \end{itemize}
+      \vspace{4pt}
+      That pattern is useful to \textbf{understand} Spring Security
+      history --- but it is \alert{not} how Smart Tourism is secured.
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{SecurityWarning}{Lab 1 Policy}
+        Homemade authentication and local access-token minting
+        are \textbf{forbidden}.\\[4pt]
+        Keycloak is the Authorization Server.\\
+        Our API is only a Resource Server.
+      \end{SecurityWarning}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Approach Comparison}
+  \small
+  \begin{tabular}{@{}p{0.28\textwidth}p{0.32\textwidth}p{0.32\textwidth}@{}}
+    \toprule
+    & \textbf{Classic (illustrative)} & \textbf{Smart Tourism (Lab)} \\
+    \midrule
+    Who logs the user in?
+      & Your Spring app
+      & Keycloak login / token endpoint \\
+    Who signs the JWT?
+      & Your app (HMAC/RSA secret)
+      & Keycloak (realm keys) \\
+    Password storage
+      & \texttt{BCrypt} in your DB
+      & Inside Keycloak \\
+    Spring Boot role
+      & Auth server + API
+      & Resource Server only \\
+    Lab status
+      & \alert{Not allowed as main auth}
+      & \textbf{Required (Approach B)} \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}[fragile]{Illustrative: BCrypt (background only)}
+\begin{AntiExample}{Local password hashing -- not our Lab architecture}
+\end{AntiExample}
+\begin{lstlisting}[style=JavaAnti,title={Illustrative only -- NOT in Smart Tourism SecurityConfig}]
+@Bean
+PasswordEncoder passwordEncoder() {
+    // BCrypt hashes passwords; never store plaintext.
+    // In our Lab, Keycloak owns credential storage.
+    return new BCryptPasswordEncoder();
+}
+\end{lstlisting}
+  \vspace{2pt}
+  \begin{Remember}{Takeaway}
+    You should still understand BCrypt for interviews and other apps.
+    For this course project, passwords never live in Spring Boot.
+  \end{Remember}
+\end{frame}
+
+\begin{frame}[fragile]{Illustrative: UserDetailsService (background)}
+\begin{AntiExample}{Loading users from the app database for login}
+\end{AntiExample}
+\begin{lstlisting}[style=JavaAnti,title={Illustrative sketch -- NOT the Lab Resource Server path}]
+// Classic form-login stack (educational contrast):
+// UserDetailsService loadUserByUsername(String username)
+//   -> returns UserDetails (username, hash, authorities)
+// AuthenticationManager then checks the password with PasswordEncoder.
+//
+// Smart Tourism instead receives a Bearer JWT already issued by Keycloak.
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{Illustrative: Homemade JWT minting (FORBIDDEN)}
+\begin{AntiExample}{App signs tokens -- FORBIDDEN for Lab 1}
+\end{AntiExample}
+\begin{lstlisting}[style=JavaAnti,title={Do NOT submit this pattern for Lab 1}]
+// FORBIDDEN for Lab 1:
+// String token = Jwts.builder()
+//     .subject(userId)
+//     .signWith(appSecretKey)   // app-held secret
+//     .compact();
+//
+// Why forbidden? Lab requires centralized IAM in Keycloak,
+// with JWKS-based verification of Keycloak-issued tokens.
+\end{lstlisting}
+  \begin{SecurityWarning}{Consequence}
+    Local minting bypasses Keycloak realm roles, revocation,
+    and issuer trust. It fails Lab policy even if ``it works''.
+  \end{SecurityWarning}
+\end{frame}
+
+\begin{frame}{Back to Our Path: Resource Server}
+  \begin{enumerate}
+    \item Client obtains a JWT from \textbf{Keycloak}
+    \item Client calls Smart Tourism with
+          \texttt{Authorization: Bearer <token>}
+    \item \texttt{NimbusJwtDecoder} verifies signature via JWKS
+    \item We also check \texttt{iss} and \texttt{aud}
+    \item \texttt{KeycloakJwtAuthenticationConverter} maps roles
+    \item URL rules + \texttt{@PreAuthorize} + ownership guard authorize
+  \end{enumerate}
+  \vspace{4pt}
+  \begin{KeyConcept}{One sentence}
+    We \textbf{validate} tokens; we do not \textbf{create} them.
+  \end{KeyConcept}
+\end{frame}
+
+\begin{frame}{\ChapterExercisesTitle}
+  \begin{enumerate}
+    \item \textbf{Comprehension:} Who issues access tokens in Approach~B?
+    \item \textbf{Code reading:} Why is a local \texttt{PasswordEncoder}
+          bean unnecessary in our Resource Server?
+    \item \textbf{Practical:} List three Lab risks of homemade JWT minting.
+    \item \textbf{Challenge:} A teammate adds \texttt{/api/auth/login} that
+          returns a self-signed JWT. How do you explain the rejection?
+  \end{enumerate}
+  \vspace{4pt}
+  \begin{LetsPractice}{Contrast chapter}
+    Answers are in \texttt{INSTRUCTOR\_SOLUTIONS.md} (instructor only).
+  \end{LetsPractice}
+\end{frame}

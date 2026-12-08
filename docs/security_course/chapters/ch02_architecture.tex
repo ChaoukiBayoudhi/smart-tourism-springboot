@@ -204,6 +204,56 @@
   \end{columns}
 \end{frame}
 
+\begin{frame}{Authentication vs Authorization}
+  \begin{columns}
+    \begin{column}{0.48\textwidth}
+      \textbf{Authentication (AuthN)}\\
+      ``Who are you?''
+      \begin{itemize}
+        \item Validate Bearer JWT (signature, exp, iss, aud)
+        \item Build \texttt{JwtAuthenticationToken}
+        \item Store it in \texttt{SecurityContext}
+      \end{itemize}
+      \vspace{4pt}
+      Failure $\to$ \textbf{401 Unauthorized}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Authorization (AuthZ)}\\
+      ``What may you do?''
+      \begin{itemize}
+        \item URL matchers (\texttt{hasRole}, \texttt{authenticated})
+        \item Method security (\texttt{@PreAuthorize})
+        \item Ownership / BOLA checks
+      \end{itemize}
+      \vspace{4pt}
+      Failure $\to$ \textbf{403 Forbidden}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Full Request Lifecycle (Smart Tourism)}
+  \centering
+  \begin{tikzpicture}[
+    box/.style={rectangle,draw=SesameBlue,fill=SesameLightBlue!12,
+                rounded corners=2pt,text width=2.0cm,align=center,
+                minimum height=0.6cm,font=\scriptsize\bfseries},
+    arr/.style={-Stealth,SesameBlue,thick}
+  ]
+    \node[box] (1) {HTTP +\\Bearer};
+    \node[box,right=0.45cm of 1] (2) {Cors\\Filter};
+    \node[box,right=0.45cm of 2] (3) {Bearer\\Auth};
+    \node[box,right=0.45cm of 3] (4) {URL\\AuthZ};
+    \node[box,right=0.45cm of 4] (5) {Method\\AuthZ};
+    \node[box,right=0.45cm of 5,fill=SesameGreen!15] (6) {Controller\\+ Service};
+    \draw[arr] (1)--(2)--(3)--(4)--(5)--(6);
+  \end{tikzpicture}
+  \vspace{8pt}
+  \begin{PracticalExample}{Booking read}
+    Tourist JWT $\to$ AuthN OK $\to$ URL allows bookings $\to$
+    \texttt{@ownershipGuard.ownsBooking} $\to$ return DTO.
+  \end{PracticalExample}
+\end{frame}
+
 \begin{frame}{Summary: Spring Security Architecture}
   \begin{columns}
     \begin{column}{0.55\textwidth}
@@ -229,4 +279,16 @@
       \end{Remember}
     \end{column}
   \end{columns}
+\end{frame}
+
+\begin{frame}{\ChapterExercisesTitle}
+  \begin{enumerate}
+    \item \textbf{Comprehension:} Name the filter that reads the Bearer header.
+    \item \textbf{Code reading:} Why is \texttt{SecurityContextHolder}
+          cleared each request in STATELESS mode?
+    \item \textbf{Practical:} Sketch AuthN vs AuthZ for
+          \texttt{PUT /api/v1/hotels/\{id\}}.
+    \item \textbf{Challenge:} If CORS fails preflight, which filter
+          answers before JWT validation?
+  \end{enumerate}
 \end{frame}

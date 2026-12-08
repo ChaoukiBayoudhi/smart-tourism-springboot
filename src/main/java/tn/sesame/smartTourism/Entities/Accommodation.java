@@ -25,6 +25,10 @@ public class Accommodation extends TourismPlace {
     Integer checkInHour;
     Integer checkOutHour;
 
-    // Keycloak subject UUID of the HOTEL_MANAGER for BOLA ownership verification
+    /**
+     * Keycloak user id ({@code sub}) of the hotel manager who owns this row.
+     * Compared by {@code OwnershipGuardService} so one manager cannot update
+     * another manager's hotel by guessing the URL id (BOLA / IDOR defense).
+     */
     String managerSub;
 }

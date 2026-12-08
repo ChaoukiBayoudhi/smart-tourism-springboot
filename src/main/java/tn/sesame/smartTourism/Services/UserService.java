@@ -16,6 +16,13 @@ import tn.sesame.smartTourism.mapper.UserMapper;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * Bridges Keycloak identities and local {@link User}/{@link Tourist} rows.
+ *
+ * <p>Keycloak remains the source of login credentials. This service keeps a
+ * local profile so bookings, ownership, and preferences can use foreign keys.
+ * The glue field is {@code keycloakSub} (= JWT {@code sub}).
+ */
 @Service
 @RequiredArgsConstructor
 @Transactional
@@ -25,11 +32,22 @@ public class UserService {
     private final TouristRepository touristRepository;
     private final UserMapper userMapper;
 
+    /** Profile for {@code GET /api/v1/users/me}. */
     @Transactional(readOnly = true)
     public UserResponse getCurrentUser(Jwt jwt) {
         return userMapper.toResponse(resolveOrCreateTourist(jwt));
     }
 
+    /**
+     * Finds the tourist for this JWT, or creates one on first successful login.
+     *
+     * <p>Lookup order:
+     * <ol>
+     *   <li>by {@code keycloakSub} (preferred, stable),</li>
+     *   <li>else by {@code preferred_username} (migration / lab convenience),</li>
+     *   <li>else create a new Tourist row from JWT claims.</li>
+     * </ol>
+     */
     public Tourist resolveOrCreateTourist(Jwt jwt) {
         String sub = jwt.getSubject();
         return touristRepository.findByKeycloakSub(sub)
@@ -43,6 +61,7 @@ public class UserService {
                 .orElseGet(() -> createTouristFromJwt(jwt));
     }
 
+    /** First-time local profile from Keycloak claims (no password stored here). */
     private Tourist createTouristFromJwt(Jwt jwt) {
         String preferredUsername = jwt.getClaimAsString("preferred_username");
         String email = jwt.getClaimAsString("email");
@@ -74,6 +93,7 @@ public class UserService {
         return userMapper.toResponse(requireUser(id));
     }
 
+    /** Partial update of non-sensitive profile fields (admin path). */
     public UserResponse update(UUID id, UserUpdateRequest request) {
         User user = requireUser(id);
         if (request.firstName() != null) {
